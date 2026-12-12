@@ -5,7 +5,7 @@ use std::task::{Context, Poll};
 use tokio::io::{AsyncRead, ReadBuf};
 use tokio::sync::broadcast;
 
-use crate::dsp::{inject_dsp, DspParams};
+use crate::dsp::{DspParams, inject_dsp};
 use crate::models::PlayerEvent;
 use crate::sources::TrackMetadata;
 
@@ -13,14 +13,11 @@ use crate::sources::TrackMetadata;
 #[derive(Debug, PartialEq, Eq)]
 enum IcyState {
     /// Leyendo bytes de audio del stream
-    ReadingAudio,
+    Audio,
     /// Leyendo el byte único de longitud de metadatos (L)
-    ReadingLength,
+    Length,
     /// Leyendo los L * 16 bytes de metadatos
-    ReadingMeta {
-        remaining: usize,
-        buffer: Vec<u8>,
-    },
+    Meta { remaining: usize, buffer: Vec<u8> },
 }
 
 /// Envoltorio AsyncRead que demuxea metadatos ICY/Shoutcast de streams de radio en vivo.
@@ -52,7 +49,7 @@ impl<R> IcyDemuxerStream<R> {
             inner,
             metaint,
             bytes_until_meta: metaint,
-            state: IcyState::ReadingAudio,
+            state: IcyState::Audio,
             event_tx,
             guild_id,
             bot_id,
@@ -96,9 +93,9 @@ impl<R: AsyncRead + Unpin> AsyncRead for IcyDemuxerStream<R> {
         let this = self.as_mut().get_mut();
         while buf.remaining() > 0 {
             match this.state {
-                IcyState::ReadingAudio => {
+                IcyState::Audio => {
                     if this.bytes_until_meta == 0 {
-                        this.state = IcyState::ReadingLength;
+                        this.state = IcyState::Length;
                         continue;
                     }
 
@@ -114,7 +111,7 @@ impl<R: AsyncRead + Unpin> AsyncRead for IcyDemuxerStream<R> {
                             buf.advance(n);
                             this.bytes_until_meta -= n;
                             if this.bytes_until_meta == 0 {
-                                this.state = IcyState::ReadingLength;
+                                this.state = IcyState::Length;
                             }
                             return Poll::Ready(Ok(()));
                         }
@@ -122,7 +119,7 @@ impl<R: AsyncRead + Unpin> AsyncRead for IcyDemuxerStream<R> {
                         Poll::Pending => return Poll::Pending,
                     }
                 }
-                IcyState::ReadingLength => {
+                IcyState::Length => {
                     let mut byte = [0u8; 1];
                     let mut byte_buf = ReadBuf::new(&mut byte);
                     match Pin::new(&mut this.inner).poll_read(cx, &mut byte_buf) {
@@ -134,9 +131,9 @@ impl<R: AsyncRead + Unpin> AsyncRead for IcyDemuxerStream<R> {
                             let meta_len = (len_byte as usize) * 16;
                             if meta_len == 0 {
                                 this.bytes_until_meta = this.metaint;
-                                this.state = IcyState::ReadingAudio;
+                                this.state = IcyState::Audio;
                             } else {
-                                this.state = IcyState::ReadingMeta {
+                                this.state = IcyState::Meta {
                                     remaining: meta_len,
                                     buffer: Vec::with_capacity(meta_len),
                                 };
@@ -146,14 +143,14 @@ impl<R: AsyncRead + Unpin> AsyncRead for IcyDemuxerStream<R> {
                         Poll::Pending => return Poll::Pending,
                     }
                 }
-                IcyState::ReadingMeta { .. } => {
+                IcyState::Meta { .. } => {
                     let to_read = match this.state {
-                        IcyState::ReadingMeta { remaining, .. } => remaining.min(256),
+                        IcyState::Meta { remaining, .. } => remaining.min(256),
                         _ => 0,
                     };
                     if to_read == 0 {
                         this.bytes_until_meta = this.metaint;
-                        this.state = IcyState::ReadingAudio;
+                        this.state = IcyState::Audio;
                         continue;
                     }
 
@@ -166,7 +163,7 @@ impl<R: AsyncRead + Unpin> AsyncRead for IcyDemuxerStream<R> {
                                 return Poll::Ready(Ok(())); // EOF
                             }
                             let completed_meta = match &mut this.state {
-                                IcyState::ReadingMeta { remaining, buffer } => {
+                                IcyState::Meta { remaining, buffer } => {
                                     buffer.extend_from_slice(chunk_buf.filled());
                                     *remaining -= n;
                                     if *remaining == 0 {
@@ -180,7 +177,7 @@ impl<R: AsyncRead + Unpin> AsyncRead for IcyDemuxerStream<R> {
                             if let Some(raw_meta) = completed_meta {
                                 this.parse_and_emit_metadata(&raw_meta);
                                 this.bytes_until_meta = this.metaint;
-                                this.state = IcyState::ReadingAudio;
+                                this.state = IcyState::Audio;
                             }
                         }
                         Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
@@ -225,12 +222,14 @@ pub async fn create_live_radio_track(
     http_client: reqwest::Client,
     stream_url: String,
     title: Option<String>,
-    guild_id: u64,
-    bot_id: Option<u64>,
+    key: crate::models::PlayerKey,
     dsp_params: Arc<std::sync::RwLock<DspParams>>,
     event_tx: tokio::sync::broadcast::Sender<PlayerEvent>,
     custom_user_agent: Option<&str>,
-) -> Result<(songbird::tracks::Track, Arc<TrackMetadata>), Box<dyn std::error::Error + Send + Sync>> {
+) -> Result<(songbird::tracks::Track, Arc<TrackMetadata>), Box<dyn std::error::Error + Send + Sync>>
+{
+    let guild_id = key.guild_id;
+    let bot_id = Some(key.bot_id);
     use futures_util::TryStreamExt;
 
     let req = http_client
@@ -243,7 +242,11 @@ pub async fn create_live_radio_track(
 
     let resp = req.send().await?;
     if !resp.status().is_success() {
-        return Err(format!("El servidor de radio respondió con código HTTP {}", resp.status()).into());
+        return Err(format!(
+            "El servidor de radio respondió con código HTTP {}",
+            resp.status()
+        )
+        .into());
     }
 
     let metaint: usize = resp
@@ -288,7 +291,8 @@ pub async fn create_live_radio_track(
             metaint = metaint,
             "Conectado a radio con protocolo ICY/Shoutcast metadata demuxer"
         );
-        let demuxer = IcyDemuxerStream::new(async_reader, metaint, Some(event_tx), guild_id, bot_id);
+        let demuxer =
+            IcyDemuxerStream::new(async_reader, metaint, Some(event_tx), guild_id, bot_id);
         let src = songbird::input::AsyncReadOnlySource::new(demuxer);
         let adapter = songbird::input::AsyncAdapterStream::new(Box::new(src), 64 * 1024);
         let stream = songbird::input::AudioStream {
@@ -315,13 +319,21 @@ pub async fn create_live_radio_track(
             songbird::input::codecs::get_probe(),
         )
         .await
-        .map_err(|e| format!("Error inicializando decodificador para stream de radio: {:?}", e))?;
+        .map_err(|e| {
+            format!(
+                "Error inicializando decodificador para stream de radio: {:?}",
+                e
+            )
+        })?;
 
     if let Some(parsed) = playable.parsed_mut() {
         inject_dsp(parsed, dsp_params);
     }
 
-    Ok((songbird::tracks::Track::new_with_data(playable, meta.clone()), meta))
+    Ok((
+        songbird::tracks::Track::new_with_data(playable, meta.clone()),
+        meta,
+    ))
 }
 
 #[cfg(test)]
@@ -387,7 +399,9 @@ mod tests {
         assert_eq!(&output_audio[10..20], audio_b);
 
         // Verificar que se recibió el evento WebSocket de MetadataUpdate
-        let event = rx.try_recv().expect("Debe emitirse un evento MetadataUpdate");
+        let event = rx
+            .try_recv()
+            .expect("Debe emitirse un evento MetadataUpdate");
         match event {
             PlayerEvent::MetadataUpdate {
                 guild_id,

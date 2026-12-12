@@ -3,7 +3,7 @@
 //! Curvas de respuesta acústica de estudio, perfiles Dolby Atmos extraídos de hardware Motorola,
 //! ampliación Mid/Side, sonido envolvente 3D y normalización EBU R128.
 
-use super::equalizer::{Equalizer, EqChannel, ParametricBand};
+use super::equalizer::{EqChannel, Equalizer, ParametricBand};
 use super::loudness::LoudnessSettings;
 use super::modulation::ModulationSettings;
 use super::spatial::{SpatialProcessor, SpatialSettings};
@@ -28,7 +28,9 @@ pub fn get_preset(name: &str) -> Option<DspPreset> {
             name: "moto-spatial",
             description: "Motorola Dolby Atmos Spatial Audio calibrado vía ADB (moto buds bass): virtualizador envolvente +6dB, crossfeed 45°, excitación armónica de sub-grave (30-90Hz) y realce M/S de vocales y aire 3D",
             // 25, 40, 63, 100, 160, 250, 400, 630, 1k, 1.6k, 2.5k, 4k, 6.3k, 10k, 16k
-            eq_bands: [2.5, 2.0, 1.8, 1.5, 1.2, 1.0, 1.0, 1.2, 1.8, 2.2, 2.3, 2.3, 2.0, 1.0, -0.5],
+            eq_bands: [
+                2.5, 2.0, 1.8, 1.5, 1.2, 1.0, 1.0, 1.2, 1.8, 2.2, 2.3, 2.3, 2.0, 1.0, -0.5,
+            ],
             parametric_bands: Some(vec![
                 ParametricBand {
                     freq: 2250.0,
@@ -73,7 +75,9 @@ pub fn get_preset(name: &str) -> Option<DspPreset> {
         "dolby-music" | "dolby-audio-music" => Some(DspPreset {
             name: "dolby-music",
             description: "Dolby Audio DAP v3 Music: curva IEQ cálida, realce armónico natural de bajos y apertura holográfica moderada",
-            eq_bands: [2.0, 1.8, 1.5, 1.0, 0.5, 0.0, 0.0, 0.5, 0.8, 1.2, 1.5, 1.5, 1.8, 1.2, 0.0],
+            eq_bands: [
+                2.0, 1.8, 1.5, 1.0, 0.5, 0.0, 0.0, 0.5, 0.8, 1.2, 1.5, 1.5, 1.8, 1.2, 0.0,
+            ],
             parametric_bands: Some(vec![
                 ParametricBand {
                     freq: 1688.0,
@@ -111,7 +115,9 @@ pub fn get_preset(name: &str) -> Option<DspPreset> {
         "dolby-movie" | "dolby-cinema" => Some(DspPreset {
             name: "dolby-movie",
             description: "Dolby Audio DAP v3 Movie: máxima inteligibilidad de diálogos centrales con Mid-boost quirúrgico y campo surround amplio",
-            eq_bands: [3.5, 3.0, 2.2, 1.0, 0.0, 0.0, 0.8, 1.2, 2.0, 2.5, 2.5, 2.0, 2.2, 2.5, 2.0],
+            eq_bands: [
+                3.5, 3.0, 2.2, 1.0, 0.0, 0.0, 0.8, 1.2, 2.0, 2.5, 2.5, 2.0, 2.2, 2.5, 2.0,
+            ],
             parametric_bands: Some(vec![
                 ParametricBand {
                     freq: 2250.0,
@@ -149,7 +155,9 @@ pub fn get_preset(name: &str) -> Option<DspPreset> {
         "dolby-game" | "dolby-gaming" => Some(DspPreset {
             name: "dolby-game",
             description: "Dolby Audio DAP v3 Game: presencia táctica de pasos y recargas (2.5k-6k), localización tridimensional y pegada de explosiones",
-            eq_bands: [2.5, 2.0, 1.0, 0.0, -0.5, 0.0, 0.5, 1.0, 2.0, 3.0, 3.2, 2.8, 2.5, 2.2, 2.0],
+            eq_bands: [
+                2.5, 2.0, 1.0, 0.0, -0.5, 0.0, 0.5, 1.0, 2.0, 3.0, 3.2, 2.8, 2.5, 2.2, 2.0,
+            ],
             parametric_bands: Some(vec![
                 ParametricBand {
                     freq: 3750.0,
@@ -187,7 +195,9 @@ pub fn get_preset(name: &str) -> Option<DspPreset> {
         "dolby-voice" | "dolby-dialogue" | "dolby-podcast" => Some(DspPreset {
             name: "dolby-voice",
             description: "Dolby Audio Dialogue Enhancer: realce central enfático de voces limpiando retumbes y sibilancias",
-            eq_bands: [-4.0, -3.0, -2.0, -0.5, 0.0, 0.5, 1.8, 2.5, 3.0, 3.0, 2.2, 1.5, 0.5, 0.0, -1.0],
+            eq_bands: [
+                -4.0, -3.0, -2.0, -0.5, 0.0, 0.5, 1.8, 2.5, 3.0, 3.0, 2.2, 1.5, 0.5, 0.0, -1.0,
+            ],
             parametric_bands: Some(vec![
                 ParametricBand {
                     freq: 1313.0,
@@ -225,7 +235,9 @@ pub fn get_preset(name: &str) -> Option<DspPreset> {
         "music" | "hifi" | "ax-music" | "fx-music" => Some(DspPreset {
             name: "music",
             description: "Calibración Hi-Fi: graves cálidos y profundos, medios transparentes y agudos sedosos sin fatiga auditiva",
-            eq_bands: [2.5, 2.0, 1.5, 0.5, 0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.5, 1.5, 2.0, 2.0],
+            eq_bands: [
+                2.5, 2.0, 1.5, 0.5, 0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.5, 1.5, 2.0, 2.0,
+            ],
             parametric_bands: None,
             spatial: SpatialSettings {
                 stereo_width: 1.18,
@@ -240,28 +252,34 @@ pub fn get_preset(name: &str) -> Option<DspPreset> {
         }),
 
         // --- Cinema 3D / Dolby Atmos Legacy ---
-        "cinema-3d" | "dolby-atmos" | "atmos" | "cinema" | "movie" | "fx-cinema" => Some(DspPreset {
-            name: "cinema-3d",
-            description: "Inmersión cinemática 3D tipo Dolby Atmos con ampliación Mid/Side, diálogos cristalinos y sub-graves profundos",
-            eq_bands: [3.5, 3.0, 2.0, 0.5, 0.0, 0.0, 0.5, 0.5, 1.0, 1.5, 2.0, 2.0, 2.5, 2.5, 3.0],
-            parametric_bands: None,
-            spatial: SpatialSettings {
-                stereo_width: 1.35,
-                binaural_crossfeed: true,
-                crossfeed_level: 0.18,
-                bass_exciter: true,
-                bass_exciter_drive: 0.22,
-            },
-            modulation: ModulationSettings::default(),
-            loudness: LoudnessSettings::default(),
-            timescale: TimescaleSettings::default(),
-        }),
+        "cinema-3d" | "dolby-atmos" | "atmos" | "cinema" | "movie" | "fx-cinema" => {
+            Some(DspPreset {
+                name: "cinema-3d",
+                description: "Inmersión cinemática 3D tipo Dolby Atmos con ampliación Mid/Side, diálogos cristalinos y sub-graves profundos",
+                eq_bands: [
+                    3.5, 3.0, 2.0, 0.5, 0.0, 0.0, 0.5, 0.5, 1.0, 1.5, 2.0, 2.0, 2.5, 2.5, 3.0,
+                ],
+                parametric_bands: None,
+                spatial: SpatialSettings {
+                    stereo_width: 1.35,
+                    binaural_crossfeed: true,
+                    crossfeed_level: 0.18,
+                    bass_exciter: true,
+                    bass_exciter_drive: 0.22,
+                },
+                modulation: ModulationSettings::default(),
+                loudness: LoudnessSettings::default(),
+                timescale: TimescaleSettings::default(),
+            })
+        }
 
         // --- Bass Boost 3D ---
         "bass-boost-3d" | "bass-boost" | "bass" | "ax-bass" | "fx-bass" => Some(DspPreset {
             name: "bass-boost-3d",
             description: "Realce visceral de sub-graves con armónicos limpios y escena ampliada sin distorsión áspera",
-            eq_bands: [5.0, 4.5, 3.0, 1.5, 0.5, 0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.5, 2.0, 2.0],
+            eq_bands: [
+                5.0, 4.5, 3.0, 1.5, 0.5, 0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.5, 2.0, 2.0,
+            ],
             parametric_bands: None,
             spatial: SpatialSettings {
                 stereo_width: 1.15,
@@ -276,28 +294,34 @@ pub fn get_preset(name: &str) -> Option<DspPreset> {
         }),
 
         // --- Vocal Clarity ---
-        "vocal-clarity" | "vocal" | "voice" | "podcast" | "ax-voice" | "fx-voice" => Some(DspPreset {
-            name: "vocal-clarity",
-            description: "Voces y podcasts al frente con recorte de retumbes en graves y presencia limpia en rango medio",
-            eq_bands: [-3.0, -2.5, -1.5, -0.5, 0.0, 0.5, 1.5, 2.0, 2.5, 2.5, 1.5, 1.0, 0.5, 0.0, 0.0],
-            parametric_bands: None,
-            spatial: SpatialSettings {
-                stereo_width: 1.05,
-                binaural_crossfeed: false,
-                crossfeed_level: 0.08,
-                bass_exciter: false,
-                bass_exciter_drive: 0.0,
-            },
-            modulation: ModulationSettings::default(),
-            loudness: LoudnessSettings::default(),
-            timescale: TimescaleSettings::default(),
-        }),
+        "vocal-clarity" | "vocal" | "voice" | "podcast" | "ax-voice" | "fx-voice" => {
+            Some(DspPreset {
+                name: "vocal-clarity",
+                description: "Voces y podcasts al frente con recorte de retumbes en graves y presencia limpia en rango medio",
+                eq_bands: [
+                    -3.0, -2.5, -1.5, -0.5, 0.0, 0.5, 1.5, 2.0, 2.5, 2.5, 1.5, 1.0, 0.5, 0.0, 0.0,
+                ],
+                parametric_bands: None,
+                spatial: SpatialSettings {
+                    stereo_width: 1.05,
+                    binaural_crossfeed: false,
+                    crossfeed_level: 0.08,
+                    bass_exciter: false,
+                    bass_exciter_drive: 0.0,
+                },
+                modulation: ModulationSettings::default(),
+                loudness: LoudnessSettings::default(),
+                timescale: TimescaleSettings::default(),
+            })
+        }
 
         // --- Gaming 3D ---
         "gaming-3d" | "gaming" | "ax-gaming" | "fx-gaming" => Some(DspPreset {
             name: "gaming-3d",
             description: "Calibración Gaming 3D: detección espacial de pasos y detalles tácticos con explosiones de impacto",
-            eq_bands: [3.0, 2.5, 1.5, 0.0, -0.5, 0.0, 0.5, 1.0, 1.5, 2.5, 3.0, 2.5, 2.0, 2.5, 2.5],
+            eq_bands: [
+                3.0, 2.5, 1.5, 0.0, -0.5, 0.0, 0.5, 1.0, 1.5, 2.5, 3.0, 2.5, 2.0, 2.5, 2.5,
+            ],
             parametric_bands: None,
             spatial: SpatialSettings {
                 stereo_width: 1.30,
@@ -315,7 +339,9 @@ pub fn get_preset(name: &str) -> Option<DspPreset> {
         "concert-hall" | "arena" | "hall" => Some(DspPreset {
             name: "concert-hall",
             description: "Acústica envolvente de sala de conciertos con amplia apertura estéreo y agudos brillantes",
-            eq_bands: [1.5, 1.0, 0.5, 0.0, 0.0, 0.0, 0.5, 1.0, 1.5, 2.0, 2.0, 2.5, 2.5, 3.0, 3.0],
+            eq_bands: [
+                1.5, 1.0, 0.5, 0.0, 0.0, 0.0, 0.5, 1.0, 1.5, 2.0, 2.0, 2.5, 2.5, 3.0, 3.0,
+            ],
             parametric_bands: None,
             spatial: SpatialSettings {
                 stereo_width: 1.35,
@@ -333,7 +359,9 @@ pub fn get_preset(name: &str) -> Option<DspPreset> {
         "nightcore" => Some(DspPreset {
             name: "nightcore",
             description: "Efecto Nightcore real: velocidad y tono acelerados (+25% pitch y tempo con remuestreador Hermite) y EQ V-Shape electrónica",
-            eq_bands: [3.5, 3.0, 2.0, 1.0, 0.0, -0.5, -1.0, -0.5, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5],
+            eq_bands: [
+                3.5, 3.0, 2.0, 1.0, 0.0, -0.5, -1.0, -0.5, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5,
+            ],
             parametric_bands: None,
             spatial: SpatialSettings {
                 stereo_width: 1.20,
@@ -355,7 +383,9 @@ pub fn get_preset(name: &str) -> Option<DspPreset> {
         "vaporwave" | "slowed" | "slowed-reverb" => Some(DspPreset {
             name: "vaporwave",
             description: "Efecto Vaporwave real: tempo y tono ralentizados (-18% pitch y tempo analógico con remuestreador Hermite) y amplitud espacial",
-            eq_bands: [2.0, 2.5, 2.0, 1.0, 0.5, 0.0, -0.5, -1.0, -1.5, -1.5, -1.0, -0.5, 0.0, 0.5, 1.0],
+            eq_bands: [
+                2.0, 2.5, 2.0, 1.0, 0.5, 0.0, -0.5, -1.0, -1.5, -1.5, -1.0, -0.5, 0.0, 0.5, 1.0,
+            ],
             parametric_bands: None,
             spatial: SpatialSettings {
                 stereo_width: 1.30,
@@ -377,7 +407,9 @@ pub fn get_preset(name: &str) -> Option<DspPreset> {
         "8d" | "8d-audio" | "orbit" => Some(DspPreset {
             name: "8d",
             description: "Inmersión 8D Audio: rotación orbital continua a 0.15 Hz, apertura espacial y crossfeed binaural",
-            eq_bands: [3.0, 2.5, 1.5, 0.5, 0.0, 0.0, 0.5, 0.5, 1.0, 1.5, 1.5, 2.0, 2.0, 2.5, 2.5],
+            eq_bands: [
+                3.0, 2.5, 1.5, 0.5, 0.0, 0.0, 0.5, 0.5, 1.0, 1.5, 1.5, 2.0, 2.0, 2.5, 2.5,
+            ],
             parametric_bands: None,
             spatial: SpatialSettings {
                 stereo_width: 1.28,
@@ -416,7 +448,9 @@ pub fn get_preset(name: &str) -> Option<DspPreset> {
         "tremolo" => Some(DspPreset {
             name: "tremolo",
             description: "Modulación clásica de amplitud Tremolo a 4.5 Hz con ecualización cálida",
-            eq_bands: [1.0, 1.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.5, 1.5, 1.5],
+            eq_bands: [
+                1.0, 1.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.5, 1.5, 1.5,
+            ],
             parametric_bands: None,
             spatial: SpatialSettings::default(),
             modulation: ModulationSettings {
@@ -449,7 +483,9 @@ pub fn get_preset(name: &str) -> Option<DspPreset> {
         "vibrato" => Some(DspPreset {
             name: "vibrato",
             description: "Modulación analógica de tono Vibrato a 5.0 Hz con calidez sutil",
-            eq_bands: [0.5, 0.5, 0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.5, 1.5, 1.5, 2.0, 2.0],
+            eq_bands: [
+                0.5, 0.5, 0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.5, 1.5, 1.5, 2.0, 2.0,
+            ],
             parametric_bands: None,
             spatial: SpatialSettings::default(),
             modulation: ModulationSettings {
@@ -482,7 +518,9 @@ pub fn get_preset(name: &str) -> Option<DspPreset> {
         "broadcast" | "radio" | "ebur128" | "normalize" | "normalized" => Some(DspPreset {
             name: "broadcast",
             description: "Transmisión broadcast EBU R128: nivel de sonoridad objetivo a -14.0 LUFS con control anti-pumping y ecualización de estudio",
-            eq_bands: [1.5, 1.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0, 1.5, 1.5, 1.5],
+            eq_bands: [
+                1.5, 1.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0, 1.5, 1.5, 1.5,
+            ],
             parametric_bands: None,
             spatial: SpatialSettings {
                 stereo_width: 1.10,
@@ -525,19 +563,46 @@ pub fn get_preset(name: &str) -> Option<DspPreset> {
 
 pub fn list_builtin_presets() -> Vec<(&'static str, &'static str)> {
     vec![
-        ("moto-spatial", "Motorola Dolby Atmos Spatial Audio (moto buds bass)"),
-        ("dolby-music", "Dolby Audio DAP v3 Music (calidez IEQ y realce natural)"),
-        ("dolby-movie", "Dolby Audio DAP v3 Movie (diálogos nítidos y surround 3D)"),
-        ("dolby-game", "Dolby Audio DAP v3 Game (localización táctica y pegada)"),
-        ("dolby-voice", "Dolby Audio Dialogue Enhancer (claridad vocal enfática)"),
+        (
+            "moto-spatial",
+            "Motorola Dolby Atmos Spatial Audio (moto buds bass)",
+        ),
+        (
+            "dolby-music",
+            "Dolby Audio DAP v3 Music (calidez IEQ y realce natural)",
+        ),
+        (
+            "dolby-movie",
+            "Dolby Audio DAP v3 Movie (diálogos nítidos y surround 3D)",
+        ),
+        (
+            "dolby-game",
+            "Dolby Audio DAP v3 Game (localización táctica y pegada)",
+        ),
+        (
+            "dolby-voice",
+            "Dolby Audio Dialogue Enhancer (claridad vocal enfática)",
+        ),
         ("music", "Calibración Hi-Fi para audiófilos"),
         ("cinema-3d", "Inmersión cinemática 3D tipo Dolby Atmos"),
-        ("bass-boost-3d", "Realce visceral de graves 3D con excitador armónico"),
-        ("vocal-clarity", "Voces y podcasts al frente con presencia nítida"),
-        ("gaming-3d", "Calibración Gaming 3D para localización táctica"),
+        (
+            "bass-boost-3d",
+            "Realce visceral de graves 3D con excitador armónico",
+        ),
+        (
+            "vocal-clarity",
+            "Voces y podcasts al frente con presencia nítida",
+        ),
+        (
+            "gaming-3d",
+            "Calibración Gaming 3D para localización táctica",
+        ),
         ("concert-hall", "Acústica envolvente de sala de conciertos"),
         ("nightcore", "Nightcore real (+25% pitch y velocidad)"),
-        ("vaporwave", "Vaporwave real (-18% pitch y tempo con reverb)"),
+        (
+            "vaporwave",
+            "Vaporwave real (-18% pitch y tempo con reverb)",
+        ),
         ("8d", "Efecto 8D rotacional orbital 360"),
         ("tremolo", "Modulación clásica de amplitud"),
         ("vibrato", "Modulación analógica de tono"),
@@ -546,7 +611,11 @@ pub fn list_builtin_presets() -> Vec<(&'static str, &'static str)> {
     ]
 }
 
-pub fn apply_preset(name: &str, eq: &mut Equalizer, spatial: &mut SpatialProcessor) -> Result<String, String> {
+pub fn apply_preset(
+    name: &str,
+    eq: &mut Equalizer,
+    spatial: &mut SpatialProcessor,
+) -> Result<String, String> {
     let preset = get_preset(name).ok_or_else(|| {
         format!(
             "Preset '{}' desconocido. Presets disponibles: moto-spatial (dolby-moto), dolby-music, dolby-movie, dolby-game, dolby-voice, music, bass-boost-3d, cinema-3d, vocal-clarity, gaming-3d, concert-hall, nightcore, vaporwave, 8d, tremolo, vibrato, broadcast, flat",
@@ -594,9 +663,26 @@ mod tests {
     #[test]
     fn test_presets_exist() {
         let preset_names = [
-            "moto-spatial", "dolby-moto", "dolby-music", "dolby-movie", "dolby-game", "dolby-voice",
-            "music", "bass-boost-3d", "cinema-3d", "dolby-atmos",
-            "vocal-clarity", "gaming-3d", "concert-hall", "nightcore", "vaporwave", "8d", "tremolo", "vibrato", "broadcast", "flat",
+            "moto-spatial",
+            "dolby-moto",
+            "dolby-music",
+            "dolby-movie",
+            "dolby-game",
+            "dolby-voice",
+            "music",
+            "bass-boost-3d",
+            "cinema-3d",
+            "dolby-atmos",
+            "vocal-clarity",
+            "gaming-3d",
+            "concert-hall",
+            "nightcore",
+            "vaporwave",
+            "8d",
+            "tremolo",
+            "vibrato",
+            "broadcast",
+            "flat",
         ];
         for name in preset_names {
             assert!(get_preset(name).is_some(), "Preset {} not found", name);

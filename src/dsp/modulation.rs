@@ -19,39 +19,39 @@ pub struct ModulationSettings {
     #[serde(default)]
     pub tremolo: bool,
     #[serde(default = "default_tremolo_freq")]
-    pub tremolo_freq_hz: f32,   // Hz (0.5 a 20.0 Hz, default 4.0 Hz)
+    pub tremolo_freq_hz: f32, // Hz (0.5 a 20.0 Hz, default 4.0 Hz)
     #[serde(default = "default_tremolo_depth")]
-    pub tremolo_depth: f32,     // 0.0 a 1.0 (default 0.5)
+    pub tremolo_depth: f32, // 0.0 a 1.0 (default 0.5)
     #[serde(default)]
     pub vibrato: bool,
     #[serde(default = "default_vibrato_freq")]
-    pub vibrato_freq_hz: f32,   // Hz (0.5 a 14.0 Hz, default 5.0 Hz)
+    pub vibrato_freq_hz: f32, // Hz (0.5 a 14.0 Hz, default 5.0 Hz)
     #[serde(default = "default_vibrato_depth")]
-    pub vibrato_depth: f32,     // 0.0 a 1.0 (default 0.3)
+    pub vibrato_depth: f32, // 0.0 a 1.0 (default 0.3)
     #[serde(default)]
     pub flanger: bool,
     #[serde(default = "default_flanger_freq")]
-    pub flanger_freq_hz: f32,   // Hz del LFO (0.05 a 8.0, default 0.4)
+    pub flanger_freq_hz: f32, // Hz del LFO (0.05 a 8.0, default 0.4)
     #[serde(default = "default_flanger_depth")]
-    pub flanger_depth: f32,     // 0.0 a 1.0 (default 0.6; profundidad del barrido de retardo)
+    pub flanger_depth: f32, // 0.0 a 1.0 (default 0.6; profundidad del barrido de retardo)
     #[serde(default = "default_flanger_feedback")]
-    pub flanger_feedback: f32,  // -0.95 a 0.95 (default 0.4; retroalimentación "sweep")
+    pub flanger_feedback: f32, // -0.95 a 0.95 (default 0.4; retroalimentación "sweep")
     #[serde(default)]
     pub chorus: bool,
     #[serde(default = "default_chorus_freq")]
-    pub chorus_freq_hz: f32,    // Hz del LFO (0.1 a 4.0, default 0.8)
+    pub chorus_freq_hz: f32, // Hz del LFO (0.1 a 4.0, default 0.8)
     #[serde(default = "default_chorus_depth")]
-    pub chorus_depth: f32,      // 0.0 a 1.0 (default 0.5)
+    pub chorus_depth: f32, // 0.0 a 1.0 (default 0.5)
     #[serde(default = "default_chorus_mix")]
-    pub chorus_mix: f32,        // 0.0 a 1.0 (default 0.5; mezcla húmeda)
+    pub chorus_mix: f32, // 0.0 a 1.0 (default 0.5; mezcla húmeda)
     #[serde(default)]
     pub phaser: bool,
     #[serde(default = "default_phaser_freq")]
-    pub phaser_freq_hz: f32,    // Hz del LFO (0.02 a 5.0, default 0.2; barrido lento tipo Moog)
+    pub phaser_freq_hz: f32, // Hz del LFO (0.02 a 5.0, default 0.2; barrido lento tipo Moog)
     #[serde(default = "default_phaser_depth")]
-    pub phaser_depth: f32,      // 0.0 a 1.0 (default 0.5; profundidad del barrido 360°)
+    pub phaser_depth: f32, // 0.0 a 1.0 (default 0.5; profundidad del barrido 360°)
     #[serde(default = "default_phaser_mix")]
-    pub phaser_mix: f32,        // 0.0 a 1.0 (default 0.5)
+    pub phaser_mix: f32, // 0.0 a 1.0 (default 0.5)
 }
 
 fn default_rotation_speed() -> f32 {
@@ -126,12 +126,7 @@ impl Default for ModulationSettings {
 
 impl ModulationSettings {
     pub fn is_active(&self) -> bool {
-        self.rotation
-            || self.tremolo
-            || self.vibrato
-            || self.flanger
-            || self.chorus
-            || self.phaser
+        self.rotation || self.tremolo || self.vibrato || self.flanger || self.chorus || self.phaser
     }
 }
 
@@ -545,7 +540,7 @@ impl ChorusProcessor {
         }
 
         let phase_inc = (2.0 * PI * self.freq_hz) / self.sample_rate;
-        let base_delay = 0.008 * self.sample_rate;   // 8 ms
+        let base_delay = 0.008 * self.sample_rate; // 8 ms
         let sweep = 0.012 * self.sample_rate * self.depth; // hasta 12 ms extra
         let len = left.len().min(right.len());
         let m = self.mix;
@@ -622,7 +617,11 @@ pub struct PhaserProcessor {
 
 impl PhaserProcessor {
     pub fn new(sample_rate: f32) -> Self {
-        let mut filters = [AllPassFilter { g: 0.5, x1: 0.0, y1: 0.0 }; 8];
+        let mut filters = [AllPassFilter {
+            g: 0.5,
+            x1: 0.0,
+            y1: 0.0,
+        }; 8];
         for f in filters.iter_mut() {
             f.set_freq(0.1);
         }
@@ -728,8 +727,16 @@ impl ModulationProcessor {
         self.rotation.set_speed(settings.rotation_speed_hz);
         self.rotation.set_active(settings.rotation);
 
-        self.tremolo.set_params(settings.tremolo_freq_hz, settings.tremolo_depth, settings.tremolo);
-        self.vibrato.set_params(settings.vibrato_freq_hz, settings.vibrato_depth, settings.vibrato);
+        self.tremolo.set_params(
+            settings.tremolo_freq_hz,
+            settings.tremolo_depth,
+            settings.tremolo,
+        );
+        self.vibrato.set_params(
+            settings.vibrato_freq_hz,
+            settings.vibrato_depth,
+            settings.vibrato,
+        );
         self.flanger.set_params(
             settings.flanger_freq_hz,
             settings.flanger_depth,
@@ -823,7 +830,9 @@ mod tests {
         assert!(proc.is_active());
         // Seno de 440 Hz de 0.5 s
         let n = 24000;
-        let mut l = (0..n).map(|i| (i as f32 * 2.0 * PI * 440.0 / 48000.0).sin()).collect::<Vec<f32>>();
+        let mut l = (0..n)
+            .map(|i| (i as f32 * 2.0 * PI * 440.0 / 48000.0).sin())
+            .collect::<Vec<f32>>();
         let mut r = l.clone();
         let l0 = l[1000..1100].to_vec();
         proc.process_planar(&mut l, &mut r);
@@ -854,13 +863,21 @@ mod tests {
         let mut proc = ChorusProcessor::new(48000.0);
         proc.set_params(0.8, 0.5, 0.5, true);
         let n = 8000;
-        let mut l = (0..n).map(|i| (i as f32 * 2.0 * PI * 300.0 / 48000.0).sin()).collect::<Vec<f32>>();
+        let mut l = (0..n)
+            .map(|i| (i as f32 * 2.0 * PI * 300.0 / 48000.0).sin())
+            .collect::<Vec<f32>>();
         let mut r = l.clone();
         proc.process_planar(&mut l, &mut r);
         // Chorus añade húmedo: la RMS debe crecer respecto a la original
-        let rms_in = (0..n).map(|i| ((i as f32 * 2.0 * PI * 300.0 / 48000.0).sin().powi(2)) as f64).sum::<f64>() / n as f64;
+        let rms_in = (0..n)
+            .map(|i| ((i as f32 * 2.0 * PI * 300.0 / 48000.0).sin().powi(2)) as f64)
+            .sum::<f64>()
+            / n as f64;
         let rms_out = l.iter().map(|s| *s as f64 * *s as f64).sum::<f64>() / n as f64;
-        assert!(rms_out > rms_in, "El chorus debe sumar energía húmeda (rms_in={rms_in}, rms_out={rms_out})");
+        assert!(
+            rms_out > rms_in,
+            "El chorus debe sumar energía húmeda (rms_in={rms_in}, rms_out={rms_out})"
+        );
     }
 
     #[test]
@@ -880,13 +897,15 @@ mod tests {
         let mut proc = PhaserProcessor::new(48000.0);
         proc.set_params(0.2, 0.0, 0.5, true);
         let n = 8000;
-        let mut l = (0..n).map(|i| (i as f32 * 2.0 * PI * 1000.0 / 48000.0).sin()).collect::<Vec<f32>>();
+        let mut l = (0..n)
+            .map(|i| (i as f32 * 2.0 * PI * 1000.0 / 48000.0).sin())
+            .collect::<Vec<f32>>();
         let mut r = vec![0.0f32; n];
         proc.process_planar(&mut l, &mut r);
         let mut diff = 0.0f32;
-        for i in 100..n {
+        for (i, sample) in l.iter().enumerate().skip(100) {
             let orig = (i as f32 * 2.0 * PI * 1000.0 / 48000.0).sin();
-            diff += (l[i] - orig).abs();
+            diff += (sample - orig).abs();
         }
         assert!(diff > 1.0, "El phaser debe notchar la señal (diff={diff})");
     }

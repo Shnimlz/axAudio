@@ -39,8 +39,10 @@ impl Default for BiquadCoefficients {
 impl BiquadCoefficients {
     /// Calcula los coeficientes biquad en f64 para máxima estabilidad en subgraves
     pub fn compute(filter_type: FilterType, freq_hz: f32, gain_db: f32, sample_rate: f32) -> Self {
-        if matches!(filter_type, FilterType::Peaking { .. } | FilterType::LowShelf | FilterType::HighShelf)
-            && gain_db.abs() < 0.01
+        if matches!(
+            filter_type,
+            FilterType::Peaking { .. } | FilterType::LowShelf | FilterType::HighShelf
+        ) && gain_db.abs() < 0.01
         {
             return Self::default();
         }
@@ -189,10 +191,14 @@ impl BiquadCoefficients {
     /// Calcula la ganancia en dB en una frecuencia angular w = 2*pi*f/fs
     pub fn mag_db(&self, w: f64) -> f64 {
         let (c1, c2) = (w.cos(), (2.0 * w).cos());
-        let num = self.b0 * self.b0 + self.b1 * self.b1 + self.b2 * self.b2
+        let num = self.b0 * self.b0
+            + self.b1 * self.b1
+            + self.b2 * self.b2
             + 2.0 * (self.b0 * self.b1 + self.b1 * self.b2) * c1
             + 2.0 * self.b0 * self.b2 * c2;
-        let den = 1.0 + self.a1 * self.a1 + self.a2 * self.a2
+        let den = 1.0
+            + self.a1 * self.a1
+            + self.a2 * self.a2
             + 2.0 * (self.a1 + self.a1 * self.a2) * c1
             + 2.0 * self.a2 * c2;
         if den <= 1e-12 || num <= 1e-12 {
@@ -241,7 +247,10 @@ impl StereoBiquad {
     pub fn new(filter_type: FilterType, freq_hz: f32, gain_db: f32, sample_rate: f32) -> Self {
         let active = matches!(
             filter_type,
-            FilterType::LowPass | FilterType::HighPass | FilterType::Notch { .. } | FilterType::BandPass { .. }
+            FilterType::LowPass
+                | FilterType::HighPass
+                | FilterType::Notch { .. }
+                | FilterType::BandPass { .. }
         ) || gain_db.abs() > 0.01;
         Self {
             coeffs: BiquadCoefficients::compute(filter_type, freq_hz, gain_db, sample_rate),
@@ -251,11 +260,20 @@ impl StereoBiquad {
         }
     }
 
-    pub fn update(&mut self, filter_type: FilterType, freq_hz: f32, gain_db: f32, sample_rate: f32) {
+    pub fn update(
+        &mut self,
+        filter_type: FilterType,
+        freq_hz: f32,
+        gain_db: f32,
+        sample_rate: f32,
+    ) {
         self.coeffs = BiquadCoefficients::compute(filter_type, freq_hz, gain_db, sample_rate);
         self.active = matches!(
             filter_type,
-            FilterType::LowPass | FilterType::HighPass | FilterType::Notch { .. } | FilterType::BandPass { .. }
+            FilterType::LowPass
+                | FilterType::HighPass
+                | FilterType::Notch { .. }
+                | FilterType::BandPass { .. }
         ) || gain_db.abs() > 0.01;
     }
 
@@ -341,7 +359,10 @@ mod tests {
                 total_out += out_l.abs();
             }
         }
-        assert!(total_out < total_in * 0.2, "Notch should attenuate target frequency");
+        assert!(
+            total_out < total_in * 0.2,
+            "Notch should attenuate target frequency"
+        );
     }
 
     #[test]
@@ -355,16 +376,22 @@ mod tests {
         for n in 0..2400 {
             let sample = (2.0 * std::f32::consts::PI * 1000.0 * (n as f32) / sr).sin();
             let (l, _) = filter.process_pair(sample, sample);
-            if n > 1200 { out_1k += l.abs(); }
+            if n > 1200 {
+                out_1k += l.abs();
+            }
         }
         filter.reset();
         let mut out_15k = 0.0f32;
         for n in 0..2400 {
             let sample = (2.0 * std::f32::consts::PI * 15000.0 * (n as f32) / sr).sin();
             let (l, _) = filter.process_pair(sample, sample);
-            if n > 1200 { out_15k += l.abs(); }
+            if n > 1200 {
+                out_15k += l.abs();
+            }
         }
-        assert!(out_1k > out_15k * 2.0, "BandPass should pass 1kHz much stronger than 15kHz");
+        assert!(
+            out_1k > out_15k * 2.0,
+            "BandPass should pass 1kHz much stronger than 15kHz"
+        );
     }
 }
-

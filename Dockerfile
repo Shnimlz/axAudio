@@ -80,7 +80,7 @@ WORKDIR /app
 # Copiar el binario optimizado y el script de inicio
 COPY --from=builder --chown=axaudio:axaudio /app/target/release/axAudio /app/axAudio
 COPY --chown=axaudio:axaudio entrypoint.sh /app/entrypoint.sh
-RUN chmod +x /app/entrypoint.sh
+RUN mkdir -p /app/settings /app/presets && chown axaudio:axaudio /app/settings /app/presets && chmod +x /app/entrypoint.sh
 
 USER axaudio
 

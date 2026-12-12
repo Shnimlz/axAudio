@@ -21,6 +21,8 @@ services:
       - ./cookies:/app/cookies:ro
       # Opcional: Persistir la caché de yt-dlp (acelera la resolución y evita re-descargas)
       - ytdlp-cache:/tmp/yt-dlp-cache
+      - axaudio-settings:/app/settings
+      - axaudio-presets:/app/presets
     deploy:
       resources:
         limits:
@@ -36,3 +38,5 @@ services:
 volumes:
   # Volumen nombrado para la persistencia opcional de la caché de yt-dlp
   ytdlp-cache:
+  axaudio-settings:
+  axaudio-presets:

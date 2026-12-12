@@ -1,11 +1,11 @@
-use std::collections::HashMap;
-use std::sync::atomic::AtomicU64;
-use std::sync::{Arc, RwLock};
-use std::time::{Duration, Instant};
 use dashmap::{DashMap, DashSet};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use songbird::driver::Driver;
+use std::collections::HashMap;
+use std::sync::atomic::AtomicU64;
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
 
 use crate::dsp::DspParams;
@@ -39,6 +39,7 @@ pub struct PersistedPlayerConfig {
 
 #[derive(Clone)]
 pub struct AppState {
+    pub dirty: Arc<std::sync::atomic::AtomicU8>,
     pub players: Arc<DashMap<PlayerKey, Arc<tokio::sync::Mutex<Driver>>>>,
     pub dsp_params: Arc<DashMap<PlayerKey, Arc<RwLock<DspParams>>>>,
     pub http_client: Client,
@@ -53,7 +54,7 @@ pub struct AppState {
     pub seen_tracks: Arc<DashMap<PlayerKey, Vec<String>>>,
     pub last_tracks: Arc<DashMap<PlayerKey, TrackMetadata>>,
     pub last_activity: Arc<DashMap<PlayerKey, Instant>>,
-    pub prefetching_guilds: Arc<DashSet<PlayerKey>>,
+    pub prefetching_guilds: Arc<DashMap<PlayerKey, Arc<()>>>,
     pub guild_play_options: Arc<DashMap<PlayerKey, GuildPlayOptions>>,
     pub event_tx: broadcast::Sender<PlayerEvent>,
     pub auth_token: Option<Arc<String>>,
@@ -73,12 +74,12 @@ impl AppState {
         // Buffer aumentado de 256 a 8192 para reducir eventos droppeados
         // cuando hay múltiples clientes WebSocket lentos.
         let (event_tx, _) = broadcast::channel(8192);
-        
+
         // Rate limiter configurado por environment variables (defaults seguros para producción)
         let rate_limiter = Arc::new(RateLimiter::new(
-            crate::rate_limiter::RateLimitConfig::from_env()
+            crate::rate_limiter::RateLimitConfig::from_env(),
         ));
-        
+
         let auth_token = match std::env::var("AXAUDIO_PASSWORD") {
             Ok(val) => {
                 let trimmed = val.trim().to_string();
@@ -95,7 +96,11 @@ impl AppState {
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36".to_string()
         });
 
-        let loaded_settings = Self::load_guild_settings_from_disk();
+        let loaded_settings = if cfg!(test) {
+            HashMap::new()
+        } else {
+            Self::load_guild_settings_from_disk()
+        };
         let guild_volumes = Arc::new(DashMap::new());
         let loop_modes = Arc::new(DashMap::new());
         let twenty_four_seven_players = Arc::new(DashSet::new());
@@ -104,29 +109,30 @@ impl AppState {
 
         for (k_str, conf) in loaded_settings {
             let parts: Vec<&str> = k_str.split(':').collect();
-            if parts.len() == 2 {
-                if let (Ok(g_id), Ok(b_id)) = (parts[0].parse::<u64>(), parts[1].parse::<u64>()) {
-                    let key = PlayerKey::new(g_id, b_id);
-                    if let Some(vol) = conf.volume {
-                        guild_volumes.insert(key, vol);
-                    }
-                    if let Some(lm) = conf.loop_mode {
-                        loop_modes.insert(key, lm);
-                    }
-                    if conf.twenty_four_seven == Some(true) {
-                        twenty_four_seven_players.insert(key);
-                    }
-                    if conf.autoplay == Some(true) {
-                        autoplay_guilds.insert(key);
-                    }
-                    if let Some(dsp) = conf.dsp_params {
-                        dsp_params.insert(key, Arc::new(RwLock::new(dsp)));
-                    }
+            if parts.len() == 2
+                && let (Ok(g_id), Ok(b_id)) = (parts[0].parse::<u64>(), parts[1].parse::<u64>())
+            {
+                let key = PlayerKey::new(g_id, b_id);
+                if let Some(vol) = conf.volume {
+                    guild_volumes.insert(key, vol);
+                }
+                if let Some(lm) = conf.loop_mode {
+                    loop_modes.insert(key, lm);
+                }
+                if conf.twenty_four_seven == Some(true) {
+                    twenty_four_seven_players.insert(key);
+                }
+                if conf.autoplay == Some(true) {
+                    autoplay_guilds.insert(key);
+                }
+                if let Some(dsp) = conf.dsp_params {
+                    dsp_params.insert(key, Arc::new(RwLock::new(dsp)));
                 }
             }
         }
 
         Self {
+            dirty: Default::default(),
             players: Arc::new(DashMap::new()),
             dsp_params,
             http_client: Client::builder()
@@ -144,12 +150,16 @@ impl AppState {
             seen_tracks: Arc::new(DashMap::new()),
             last_tracks: Arc::new(DashMap::new()),
             last_activity: Arc::new(DashMap::new()),
-            prefetching_guilds: Arc::new(DashSet::new()),
+            prefetching_guilds: Arc::new(DashMap::new()),
             guild_play_options: Arc::new(DashMap::new()),
             event_tx,
             auth_token,
             rate_limiter,
-            custom_presets: Arc::new(Self::load_presets_from_disk()),
+            custom_presets: Arc::new(if cfg!(test) {
+                DashMap::new()
+            } else {
+                Self::load_presets_from_disk()
+            }),
             tracks_played_count: Arc::new(AtomicU64::new(0)),
             resolves_count: Arc::new(AtomicU64::new(0)),
             consecutive_errors: Arc::new(DashMap::new()),
@@ -161,13 +171,14 @@ impl AppState {
     /// Si no se especifica y existe exactamente un reproductor activo para ese guild, se resuelve a ese reproductor.
     /// En caso contrario, resuelve a `(guild_id, 0)` para mantener retrocompatibilidad.
     pub fn resolve_player_key(&self, guild_id: u64, bot_id: Option<u64>) -> PlayerKey {
-        if let Some(bid) = bot_id {
-            if bid != 0 {
-                return PlayerKey::new(guild_id, bid);
-            }
+        if let Some(bid) = bot_id
+            && bid != 0
+        {
+            return PlayerKey::new(guild_id, bid);
         }
 
-        let matching_bot_ids: Vec<u64> = self.players
+        let matching_bot_ids: Vec<u64> = self
+            .players
             .iter()
             .filter(|e| e.key().guild_id == guild_id)
             .map(|e| e.key().bot_id)
@@ -194,10 +205,7 @@ impl AppState {
     }
 
     pub fn get_volume(&self, key: PlayerKey) -> f32 {
-        self.guild_volumes
-            .get(&key)
-            .map(|v| *v)
-            .unwrap_or(1.0)
+        self.guild_volumes.get(&key).map(|v| *v).unwrap_or(1.0)
     }
 
     pub fn set_volume(&self, key: PlayerKey, vol: f32) {
@@ -241,7 +249,10 @@ impl AppState {
     /// Registra un fallo de reproducción para el reproductor.
     /// Retorna `true` si se alcanzó el umbral de disparo del Circuit Breaker (3 fallos en menos de 20s).
     pub fn record_track_error(&self, key: PlayerKey) -> bool {
-        let mut entry = self.consecutive_errors.entry(key).or_insert((0, Instant::now()));
+        let mut entry = self
+            .consecutive_errors
+            .entry(key)
+            .or_insert((0, Instant::now()));
         let (ref mut count, ref mut last_time) = *entry;
         if last_time.elapsed() < Duration::from_secs(20) {
             *count += 1;
@@ -269,7 +280,7 @@ impl AppState {
     }
 
     pub fn record_seen_track(&self, key: PlayerKey, video_id: &str) {
-        let mut entry = self.seen_tracks.entry(key).or_insert_with(Vec::new);
+        let mut entry = self.seen_tracks.entry(key).or_default();
         if !entry.contains(&video_id.to_string()) {
             entry.push(video_id.to_string());
             if entry.len() > 60 {
@@ -293,11 +304,7 @@ impl AppState {
     }
 
     pub fn is_prefetching(&self, key: PlayerKey) -> bool {
-        self.prefetching_guilds.contains(&key)
-    }
-
-    pub fn start_prefetch(&self, key: PlayerKey) -> bool {
-        self.prefetching_guilds.insert(key)
+        self.prefetching_guilds.contains_key(&key)
     }
 
     pub fn end_prefetch(&self, key: PlayerKey) {
@@ -356,41 +363,38 @@ impl AppState {
     /// Carga presets personalizados guardados previamente en disco
     pub fn load_presets_from_disk() -> DashMap<String, DspParams> {
         let path = Self::get_presets_file_path();
-        if path.exists() {
-            if let Ok(file_content) = std::fs::read_to_string(&path) {
-                if let Ok(map) = serde_json::from_str::<std::collections::HashMap<String, DspParams>>(&file_content) {
-                    let dash = DashMap::new();
-                    for (k, v) in map {
-                        dash.insert(k, v);
-                    }
-                    tracing::info!(count = dash.len(), path = ?path, "Presets personalizados cargados desde disco");
-                    return dash;
-                }
+        if path.exists()
+            && let Ok(file_content) = std::fs::read_to_string(&path)
+            && let Ok(map) =
+                serde_json::from_str::<std::collections::HashMap<String, DspParams>>(&file_content)
+        {
+            let dash = DashMap::new();
+            for (k, v) in map {
+                dash.insert(k, v);
             }
+            tracing::info!(count = dash.len(), path = ?path, "Presets personalizados cargados desde disco");
+            return dash;
         }
         DashMap::new()
     }
 
     /// Escribe los presets personalizados actuales a disco en formato JSON
-    pub fn persist_presets_to_disk(&self) {
-        let path = Self::get_presets_file_path();
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
+    pub fn persist_presets_to_path(&self, path: &std::path::Path) -> std::io::Result<()> {
         let map: std::collections::HashMap<String, DspParams> = self
             .custom_presets
             .iter()
             .map(|e| (e.key().clone(), e.value().clone()))
             .collect();
-        if let Ok(json) = serde_json::to_string_pretty(&map) {
-            let _ = std::fs::write(&path, json);
-        }
+        crate::persistence::write_json(path, &map)
     }
 
     /// Guarda un preset personalizado global y lo sincroniza a disco
     pub fn save_custom_preset(&self, name: String, params: DspParams) {
         self.custom_presets.insert(name, params);
-        self.persist_presets_to_disk();
+        self.dirty.fetch_or(
+            crate::persistence::PRESETS,
+            std::sync::atomic::Ordering::Release,
+        );
     }
 
     /// Carga un preset personalizado por nombre
@@ -402,14 +406,20 @@ impl AppState {
     pub fn delete_custom_preset(&self, name: &str) -> bool {
         let removed = self.custom_presets.remove(name).is_some();
         if removed {
-            self.persist_presets_to_disk();
+            self.dirty.fetch_or(
+                crate::persistence::PRESETS,
+                std::sync::atomic::Ordering::Release,
+            );
         }
         removed
     }
 
     /// Lista todos los presets personalizados
     pub fn list_custom_presets(&self) -> Vec<String> {
-        self.custom_presets.iter().map(|e| e.key().clone()).collect()
+        self.custom_presets
+            .iter()
+            .map(|e| e.key().clone())
+            .collect()
     }
 
     /// Ruta al archivo de almacenamiento persistente de configuraciones por guild/bot
@@ -420,14 +430,16 @@ impl AppState {
     }
 
     /// Carga configuraciones de guilds desde una ruta de archivo
-    pub fn load_guild_settings_from_path(path: &std::path::Path) -> HashMap<String, PersistedPlayerConfig> {
-        if path.exists() {
-            if let Ok(file_content) = std::fs::read_to_string(path) {
-                if let Ok(map) = serde_json::from_str::<HashMap<String, PersistedPlayerConfig>>(&file_content) {
-                    tracing::info!(count = map.len(), path = ?path, "Configuraciones de guilds cargadas desde disco");
-                    return map;
-                }
-            }
+    pub fn load_guild_settings_from_path(
+        path: &std::path::Path,
+    ) -> HashMap<String, PersistedPlayerConfig> {
+        if path.exists()
+            && let Ok(file_content) = std::fs::read_to_string(path)
+            && let Ok(map) =
+                serde_json::from_str::<HashMap<String, PersistedPlayerConfig>>(&file_content)
+        {
+            tracing::info!(count = map.len(), path = ?path, "Configuraciones de guilds cargadas desde disco");
+            return map;
         }
         HashMap::new()
     }
@@ -438,10 +450,7 @@ impl AppState {
     }
 
     /// Escribe las configuraciones activas a una ruta específica
-    pub fn persist_guild_settings_to_path(&self, path: &std::path::Path) {
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
+    pub fn persist_guild_settings_to_path(&self, path: &std::path::Path) -> std::io::Result<()> {
         let mut map: HashMap<String, PersistedPlayerConfig> = HashMap::new();
         let mut all_keys = std::collections::HashSet::new();
         for e in self.guild_volumes.iter() {
@@ -487,15 +496,15 @@ impl AppState {
             };
             map.insert(format!("{}:{}", key.guild_id, key.bot_id), config);
         }
-        if let Ok(json) = serde_json::to_string_pretty(&map) {
-            let _ = std::fs::write(path, json);
-        }
-        self.resolver.persist_cache_to_disk(&crate::sources::SourceResolver::get_cache_file_path());
+        crate::persistence::write_json(path, &map)
     }
 
     /// Escribe las configuraciones activas de los reproductores a disco
     pub fn persist_guild_settings(&self) {
-        self.persist_guild_settings_to_path(&Self::get_guild_settings_file_path());
+        self.dirty.fetch_or(
+            crate::persistence::SETTINGS,
+            std::sync::atomic::Ordering::Release,
+        );
     }
 
     /// Retorna la memoria residente (RSS) en bytes del proceso axAudio
@@ -536,7 +545,12 @@ mod tests {
     async fn test_resolve_player_key_single_active() {
         let state = AppState::new();
         let expected = PlayerKey::new(100, 777);
-        state.players.insert(expected, Arc::new(tokio::sync::Mutex::new(songbird::driver::Driver::new(Default::default()))));
+        state.players.insert(
+            expected,
+            Arc::new(tokio::sync::Mutex::new(songbird::driver::Driver::new(
+                Default::default(),
+            ))),
+        );
 
         let resolved = state.resolve_player_key(100, None);
         assert_eq!(resolved, expected);
@@ -548,8 +562,18 @@ mod tests {
         let key_bot_1 = PlayerKey::new(100, 111);
         let key_bot_2 = PlayerKey::new(100, 222);
 
-        state.players.insert(key_bot_1, Arc::new(tokio::sync::Mutex::new(songbird::driver::Driver::new(Default::default()))));
-        state.players.insert(key_bot_2, Arc::new(tokio::sync::Mutex::new(songbird::driver::Driver::new(Default::default()))));
+        state.players.insert(
+            key_bot_1,
+            Arc::new(tokio::sync::Mutex::new(songbird::driver::Driver::new(
+                Default::default(),
+            ))),
+        );
+        state.players.insert(
+            key_bot_2,
+            Arc::new(tokio::sync::Mutex::new(songbird::driver::Driver::new(
+                Default::default(),
+            ))),
+        );
 
         state.set_volume(key_bot_1, 0.5);
         state.set_volume(key_bot_2, 1.5);
@@ -617,7 +641,8 @@ mod tests {
 
     #[test]
     fn test_guild_settings_persistence() {
-        let temp_path = std::env::temp_dir().join(format!("axaudio_test_settings_{}.json", std::process::id()));
+        let temp_path =
+            std::env::temp_dir().join(format!("axaudio_test_settings_{}.json", std::process::id()));
 
         let state = AppState::new();
         let key = PlayerKey::new(999, 888);
@@ -630,7 +655,7 @@ mod tests {
         if let Ok(mut p) = dsp_params.write() {
             p.timescale.speed = 1.25;
         }
-        state.persist_guild_settings_to_path(&temp_path);
+        state.persist_guild_settings_to_path(&temp_path).unwrap();
 
         assert!(temp_path.exists());
         let content = std::fs::read_to_string(&temp_path).unwrap();
@@ -638,12 +663,17 @@ mod tests {
         assert!(content.contains("\"twenty_four_seven\": true"));
 
         let loaded = AppState::load_guild_settings_from_path(&temp_path);
-        let cfg = loaded.get("999:888").expect("Should have persisted 999:888");
+        let cfg = loaded
+            .get("999:888")
+            .expect("Should have persisted 999:888");
         assert_eq!(cfg.volume, Some(0.42));
         assert_eq!(cfg.loop_mode, Some(LoopMode::Queue));
         assert_eq!(cfg.twenty_four_seven, Some(true));
         assert_eq!(cfg.autoplay, Some(true));
-        assert_eq!(cfg.dsp_params.as_ref().map(|d| d.timescale.speed), Some(1.25));
+        assert_eq!(
+            cfg.dsp_params.as_ref().map(|d| d.timescale.speed),
+            Some(1.25)
+        );
 
         let _ = std::fs::remove_file(temp_path);
     }

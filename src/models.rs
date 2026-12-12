@@ -1,6 +1,6 @@
-use serde::{Deserialize, Serialize};
-use crate::sources::FlatPlaylistItem;
 use crate::dsp::DspStatus;
+use crate::sources::FlatPlaylistItem;
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct PlayerKey {
@@ -129,7 +129,11 @@ pub struct JoinPayload {
     pub endpoint: String,
     #[serde(deserialize_with = "deserialize_u64_flexible")]
     pub user_id: u64,
-    #[serde(default, deserialize_with = "deserialize_optional_u64_flexible", alias = "bot_id")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_u64_flexible",
+        alias = "bot_id"
+    )]
     pub bot_id: Option<u64>,
 }
 
@@ -137,7 +141,12 @@ pub struct JoinPayload {
 pub struct PlayPayload {
     #[serde(deserialize_with = "deserialize_u64_flexible")]
     pub guild_id: u64,
-    #[serde(default, deserialize_with = "deserialize_optional_u64_flexible", alias = "user_id", alias = "bot")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_u64_flexible",
+        alias = "user_id",
+        alias = "bot"
+    )]
     pub bot_id: Option<u64>,
     pub url: String,
     pub volume: Option<f32>,
@@ -173,23 +182,33 @@ impl LoopMode {
 pub struct ControlPayload {
     #[serde(deserialize_with = "deserialize_u64_flexible")]
     pub guild_id: u64,
-    #[serde(default, deserialize_with = "deserialize_optional_u64_flexible", alias = "user_id", alias = "bot")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_u64_flexible",
+        alias = "user_id",
+        alias = "bot"
+    )]
     pub bot_id: Option<u64>,
     pub action: String, // "pause", "resume", "stop", "skip", "volume", "clear", "seek", "loop", "shuffle", "remove", "move", "247"
-    pub value: Option<f32>,           // volume (0.0 to 2.0) or seek seconds
-    pub position_secs: Option<f64>,   // seek position in seconds
-    pub mode: Option<String>,         // loop mode: "off" / "none", "track", "queue"
-    pub index: Option<usize>,         // remove index (0-based in upcoming queue)
-    pub from_index: Option<usize>,    // move source index
-    pub to_index: Option<usize>,      // move destination index
-    pub enabled: Option<bool>,        // autoplay or 24/7 enable/disable toggle
+    pub value: Option<f32>, // volume (0.0 to 2.0) or seek seconds
+    pub position_secs: Option<f64>, // seek position in seconds
+    pub mode: Option<String>, // loop mode: "off" / "none", "track", "queue"
+    pub index: Option<usize>, // remove index (0-based in upcoming queue)
+    pub from_index: Option<usize>, // move source index
+    pub to_index: Option<usize>, // move destination index
+    pub enabled: Option<bool>, // autoplay or 24/7 enable/disable toggle
 }
 
 #[derive(Debug, Deserialize)]
 pub struct AutoplayPayload {
     #[serde(deserialize_with = "deserialize_u64_flexible")]
     pub guild_id: u64,
-    #[serde(default, deserialize_with = "deserialize_optional_u64_flexible", alias = "user_id", alias = "bot")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_u64_flexible",
+        alias = "user_id",
+        alias = "bot"
+    )]
     pub bot_id: Option<u64>,
     pub enabled: Option<bool>,
 }
@@ -198,7 +217,12 @@ pub struct AutoplayPayload {
 pub struct TwentyFourSevenPayload {
     #[serde(deserialize_with = "deserialize_u64_flexible")]
     pub guild_id: u64,
-    #[serde(default, deserialize_with = "deserialize_optional_u64_flexible", alias = "user_id", alias = "bot")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_u64_flexible",
+        alias = "user_id",
+        alias = "bot"
+    )]
     pub bot_id: Option<u64>,
     pub enabled: Option<bool>,
 }
@@ -207,7 +231,12 @@ pub struct TwentyFourSevenPayload {
 pub struct LeavePayload {
     #[serde(deserialize_with = "deserialize_u64_flexible")]
     pub guild_id: u64,
-    #[serde(default, deserialize_with = "deserialize_optional_u64_flexible", alias = "user_id", alias = "bot")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_u64_flexible",
+        alias = "user_id",
+        alias = "bot"
+    )]
     pub bot_id: Option<u64>,
 }
 
@@ -215,7 +244,12 @@ pub struct LeavePayload {
 pub struct QueuePayload {
     #[serde(deserialize_with = "deserialize_u64_flexible")]
     pub guild_id: u64,
-    #[serde(default, deserialize_with = "deserialize_optional_u64_flexible", alias = "user_id", alias = "bot")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_u64_flexible",
+        alias = "user_id",
+        alias = "bot"
+    )]
     pub bot_id: Option<u64>,
 }
 
@@ -224,7 +258,12 @@ pub struct QueuePayload {
 pub struct ResolvePayload {
     #[serde(deserialize_with = "deserialize_u64_flexible")]
     pub guild_id: u64,
-    #[serde(default, deserialize_with = "deserialize_optional_u64_flexible", alias = "user_id", alias = "bot")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_u64_flexible",
+        alias = "user_id",
+        alias = "bot"
+    )]
     pub bot_id: Option<u64>,
     pub query: String,
     pub extractor_args: Option<String>,
@@ -240,7 +279,12 @@ pub struct ResolvePayload {
 pub struct SearchPayload {
     #[serde(deserialize_with = "deserialize_u64_flexible")]
     pub guild_id: u64,
-    #[serde(default, deserialize_with = "deserialize_optional_u64_flexible", alias = "user_id", alias = "bot")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_u64_flexible",
+        alias = "user_id",
+        alias = "bot"
+    )]
     pub bot_id: Option<u64>,
     pub query: String,
     pub limit: Option<usize>,
@@ -378,7 +422,12 @@ pub enum PlayerEvent {
 pub struct LiveRadioPayload {
     #[serde(deserialize_with = "deserialize_u64_flexible")]
     pub guild_id: u64,
-    #[serde(default, deserialize_with = "deserialize_optional_u64_flexible", alias = "user_id", alias = "bot")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_u64_flexible",
+        alias = "user_id",
+        alias = "bot"
+    )]
     pub bot_id: Option<u64>,
     pub url: String,
     pub title: Option<String>,
@@ -395,7 +444,12 @@ use crate::dsp::{
 pub struct EqPayload {
     #[serde(deserialize_with = "deserialize_u64_flexible")]
     pub guild_id: u64,
-    #[serde(default, deserialize_with = "deserialize_optional_u64_flexible", alias = "user_id", alias = "bot")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_u64_flexible",
+        alias = "user_id",
+        alias = "bot"
+    )]
     pub bot_id: Option<u64>,
     pub bands: Option<Vec<BandSetting>>,
     pub parametric: Option<Vec<ParametricBand>>,
@@ -408,7 +462,12 @@ pub struct EqPayload {
 pub struct DspPayload {
     #[serde(deserialize_with = "deserialize_u64_flexible")]
     pub guild_id: u64,
-    #[serde(default, deserialize_with = "deserialize_optional_u64_flexible", alias = "user_id", alias = "bot")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_u64_flexible",
+        alias = "user_id",
+        alias = "bot"
+    )]
     pub bot_id: Option<u64>,
     pub preset: Option<String>,
     pub spatial: Option<SpatialSettings>,
@@ -426,7 +485,12 @@ pub struct DspPayload {
 pub struct ReverbPayload {
     #[serde(deserialize_with = "deserialize_u64_flexible")]
     pub guild_id: u64,
-    #[serde(default, deserialize_with = "deserialize_optional_u64_flexible", alias = "user_id", alias = "bot")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_u64_flexible",
+        alias = "user_id",
+        alias = "bot"
+    )]
     pub bot_id: Option<u64>,
     #[serde(flatten)]
     pub settings: ReverbSettings,
@@ -436,7 +500,12 @@ pub struct ReverbPayload {
 pub struct SpatialPayload {
     #[serde(deserialize_with = "deserialize_u64_flexible")]
     pub guild_id: u64,
-    #[serde(default, deserialize_with = "deserialize_optional_u64_flexible", alias = "user_id", alias = "bot")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_u64_flexible",
+        alias = "user_id",
+        alias = "bot"
+    )]
     pub bot_id: Option<u64>,
     #[serde(flatten)]
     pub settings: SpatialSettings,
@@ -446,7 +515,12 @@ pub struct SpatialPayload {
 pub struct TimescalePayload {
     #[serde(deserialize_with = "deserialize_u64_flexible")]
     pub guild_id: u64,
-    #[serde(default, deserialize_with = "deserialize_optional_u64_flexible", alias = "user_id", alias = "bot")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_u64_flexible",
+        alias = "user_id",
+        alias = "bot"
+    )]
     pub bot_id: Option<u64>,
     #[serde(flatten)]
     pub settings: TimescaleSettings,
@@ -456,7 +530,12 @@ pub struct TimescalePayload {
 pub struct LoudnessPayload {
     #[serde(deserialize_with = "deserialize_u64_flexible")]
     pub guild_id: u64,
-    #[serde(default, deserialize_with = "deserialize_optional_u64_flexible", alias = "user_id", alias = "bot")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_u64_flexible",
+        alias = "user_id",
+        alias = "bot"
+    )]
     pub bot_id: Option<u64>,
     #[serde(flatten)]
     pub settings: LoudnessSettings,
@@ -466,7 +545,12 @@ pub struct LoudnessPayload {
 pub struct ModulationPayload {
     #[serde(deserialize_with = "deserialize_u64_flexible")]
     pub guild_id: u64,
-    #[serde(default, deserialize_with = "deserialize_optional_u64_flexible", alias = "user_id", alias = "bot")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_u64_flexible",
+        alias = "user_id",
+        alias = "bot"
+    )]
     pub bot_id: Option<u64>,
     #[serde(flatten)]
     pub settings: ModulationSettings,
@@ -476,7 +560,12 @@ pub struct ModulationPayload {
 pub struct DspResetPayload {
     #[serde(deserialize_with = "deserialize_u64_flexible")]
     pub guild_id: u64,
-    #[serde(default, deserialize_with = "deserialize_optional_u64_flexible", alias = "user_id", alias = "bot")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_u64_flexible",
+        alias = "user_id",
+        alias = "bot"
+    )]
     pub bot_id: Option<u64>,
 }
 
@@ -575,6 +664,3 @@ pub mod tests {
         assert_eq!(p3.bot_id, None);
     }
 }
-
-
-

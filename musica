@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(dirname "$(realpath "${BASH_SOURCE[0]}")")
+bin="$root/target/debug/axAudio"
+export AXAUDIO_PRESETS_FILE="${AXAUDIO_PRESETS_FILE:-$root/presets/custom_presets.json}"
+export AXAUDIO_GUILD_SETTINGS_FILE="${AXAUDIO_GUILD_SETTINGS_FILE:-$root/settings/guild_settings.json}"
+if command -v node >/dev/null && [[ -z ${YTDLP_JS_RUNTIMES+x} ]]; then
+    export YTDLP_JS_RUNTIMES=node
+fi
+if [[ ! -x "$bin" || "$root/Cargo.toml" -nt "$bin" || "$root/Cargo.lock" -nt "$bin" || -n $(find "$root/src" -name "*.rs" -newer "$bin" -print -quit) ]]; then
+    cargo +stable build --locked --manifest-path "$root/Cargo.toml" --target-dir "$root/target"
+fi
+exec "$bin" musica "$@"

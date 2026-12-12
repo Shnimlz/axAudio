@@ -224,6 +224,31 @@ curl http://localhost:2333/health
 curl http://localhost:2333/v1/stats
 ```
 
+## Local listening without Discord
+
+On Linux, run `./musica` from the repository or `axAudio musica` with a compiled binary. Enter a song title and artist, a URL, or a local path. The launcher builds the debug binary with Rust stable when needed. Playback requires `paplay` and a PulseAudio-compatible server, including PipeWire. Install `yt-dlp` for searches and service URLs. WAV export uses FFmpeg and works without a sound device.
+
+```bash
+./musica "Bach Cello Suite No. 1 Prelude"
+./musica --preset nightcore "./track one.mp3" ./track-two.flac
+./musica --presets
+./musica --wav processed.wav --preset music ./track.flac
+```
+
+| Key | Action |
+| --- | --- |
+| Space | Pause or resume |
+| ← / → | Cycle through built-in and saved presets |
+| B | Compare the original and processed signal at the same output volume |
+| + / − | Adjust playback volume, initially 40% |
+| A | Add a title, URL, or file to the queue |
+| D | Enter a JSON payload for `/v1/player/dsp`, for example `{"timescale":{"speed":1.15}}` |
+| N / R | Skip or restart |
+| Enter / Esc | Submit or cancel text entry |
+| Q | Quit during playback |
+
+The player shares the resolver, Songbird input, Symphonia decoder, and DSP handlers with the server. It uses an independent queue and sends stereo PCM directly to the local output. It does not connect to Discord, open an HTTP listener, or save changes to player settings. The WAV command renders one track at full output volume and refuses to overwrite an existing file.
+
 ## 💻 Running on Bare Metal
 
 <details>
@@ -295,6 +320,9 @@ Every tunable of `axAudio` is read from the process environment at startup. All 
 | `YTDLP_DEFAULT_SEARCH` | `ytsearch:` | Prefix used when the URL in `/v1/player/play` is not a valid URL (free-text search). |
 | `YTDLP_PLAYLIST_MAX` | `25` | Hard cap on tracks resolved per standard YouTube playlist / Spotify playlist / album. Protects VPS CPU from 500-track mixtapes. |
 | `YTDLP_PLAYLIST_MIX_MAX` | Falls back to `YTDLP_PLAYLIST_MAX` | Same cap for dynamic YouTube Mixes (`list=RD...`). Usually you want this *lower* than regular playlists since mixes are infinite. |
+| `AXAUDIO_GUILD_SETTINGS_FILE` | `settings/guild_settings.json` | Player preferences retained after disconnect. |
+| `AXAUDIO_PRESETS_FILE` | `presets/custom_presets.json` | User presets. |
+| `AXAUDIO_CACHE_FILE` | `settings/resolver_cache.json` | Resolver cache, stored beside the settings file by default. |
 | `YTDLP_CACHE_DIR` | `/tmp/yt-dlp-cache` | Persistent cache of YouTube's `base.js` / decipher algorithms. Set to `none` to disable. Must be writable by the axaudio user (Dockerfile pre-creates `/tmp/yt-dlp-cache`). |
 | `YTDLP_REMOTE_COMPONENTS` | `ejs:github` | Source of remote EJS solver scripts (used by some YouTube extractors). Set `none` to run fully offline. |
 | `YTDLP_JS_RUNTIMES` | `quickjs,deno` | Preferred JS runtimes (in priority order) for YouTube signature decryption. QuickJS is ~3 MB and ~3 ms; Deno is the fallback. Set `quickjs` only if you have network trouble with Deno. |
@@ -305,6 +333,8 @@ Every tunable of `axAudio` is read from the process environment at startup. All 
 
 | Variable | Default | What it does |
 | :--- | :--- | :--- |
+| `AXAUDIO_CACHE_CAPACITY` | `1024` | Maximum entries per cache (tracks and recommendations). Zero disables retention. Oldest entries are evicted first. |
+| `AXAUDIO_RESOLVE_TIMEOUT_SECS` | `15` | Total budget per track, search or playlist request, including waiting for a process slot and retries. Range 1–3600 seconds. |
 | `AXAUDIO_MAX_CONCURRENT_RESOLVES` | `2` | Process semaphore for concurrent yt-dlp subprocesses. Keep ≤ number of vCPUs. Higher values just cause CPU oversubscription on 1-core boxes. |
 | `RATE_LIMIT_RESOLVE` | `30` | Max **per minute per guild** for `/v1/tracks/resolve` and `/v1/tracks/search`. Returns `429 Too Many Requests` when exceeded. |
 | `RATE_LIMIT_JOINS` | `10` | Max **per minute per guild** for `/v1/voice/join`. Guards against a runaway bot that spam-joins channels. |
@@ -313,7 +343,23 @@ Every tunable of `axAudio` is read from the process environment at startup. All 
 | `AXAUDIO_IDLE_TIMEOUT_SECS` | `300` | Seconds of inactivity (no playback, no pending tracks) before the background GC tears down the driver and frees the UDP sockets. Set `0` to disable. |
 | `AXAUDIO_SPONSORBLOCK` | Enabled | Set to `0`, `false`, or `disabled` to stop the server from calling the SponsorBlock API to skip `music_offtopic` segments. |
 
+### Resolver behavior
+
+Concurrent identical requests share work within one process. Requests with explicit cookies, extractor options, extra arguments or a format override skip both sharing and the track cache. Each caller has its own deadline. If the caller running the extractor disconnects, a waiting caller can restart the work within its remaining budget.
+
+Persisted tracks keep their original resolution time across restarts. Older cache files without timestamps are discarded. HTTP cache hits still validate the stream with the provider. An overloaded provider can therefore increase latency even on a cache hit.
+
+The Prometheus endpoint `/metrics` exposes `axaudio_resolver_joined_total`, `axaudio_resolver_hits_total`, `axaudio_resolver_timeouts_total` and `axaudio_resolver_evictions_total`. Run `bash tests/resolver.sh` after a debug build to exercise the REST API with a simulated extractor.
+
+### Saving settings
+
+The server applies changes in memory immediately. A background writer checks for changes every 100 ms and replaces each JSON file atomically. Failed writes are logged and retried after five seconds. A graceful shutdown flushes pending changes. A forced exit can lose recent updates. The resolver cache is saved every ten minutes and on shutdown.
+
+Docker Compose uses named volumes for `/app/settings` and `/app/presets`. For custom paths, mount writable directories so the writer can rename temporary files.
+
 ## 📡 REST API Reference
+
+A play or live request can return HTTP 409 if the player disconnects or a queue change cancels the request while it is loading. Refresh the queue before deciding whether to retry.
 
 All endpoints accept and return JSON. Snowflake IDs (`guild_id`, `channel_id`, `user_id`) can be numbers or numeric strings. Every response is wrapped in the envelope:
 

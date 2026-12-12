@@ -112,7 +112,7 @@ impl KWeightingChannel {
         } else {
             // Transformada bilineal analítica exacta para frecuencias de muestreo arbitrarias (ej. 44.1 kHz)
             // Stage 1: High-shelf (f0 = 1681.97 Hz, Gain = +3.9998 dB, Q = 0.707175)
-            let f0_shelf = 1681.9744509555319;
+            let f0_shelf = 1_681.974_450_955_532;
             let gain_db = 3.99984385397;
             let q_shelf = 0.7071752369554193;
 
@@ -275,11 +275,13 @@ impl LoudnessNormalizer {
             let y_r = self.kw_right.process(r);
 
             // Potencia acústica cuadrática ponderada
-            let power = 0.5 * (y_l * y_l + y_r * y_r);
+            let power = y_l * y_l + y_r * y_r;
 
             // 2. Acumuladores de energía integrados
-            self.energy_short_term = self.alpha_short_term * self.energy_short_term + one_minus_short * power;
-            self.energy_momentary = self.alpha_momentary * self.energy_momentary + one_minus_mom * power;
+            self.energy_short_term =
+                self.alpha_short_term * self.energy_short_term + one_minus_short * power;
+            self.energy_momentary =
+                self.alpha_momentary * self.energy_momentary + one_minus_mom * power;
 
             // 3. Cálculo de sonoridad cada 64 muestras para optimizar CPU
             if (i & 63) == 0 {
@@ -304,7 +306,8 @@ impl LoudnessNormalizer {
             } else {
                 alpha_release
             };
-            self.current_gain = slew_coeff * self.current_gain + (1.0 - slew_coeff) * self.target_gain;
+            self.current_gain =
+                slew_coeff * self.current_gain + (1.0 - slew_coeff) * self.target_gain;
 
             // 5. Aplicar ganancia normalizada
             let mut out_l = l * self.current_gain;
@@ -326,5 +329,31 @@ impl LoudnessNormalizer {
             left[i] = out_l;
             right[i] = out_r;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn stereo_energy_adds_three_db() {
+        let measure = |second: f32| {
+            let mut meter = LoudnessNormalizer::new(48000.0);
+            meter.set_settings(LoudnessSettings {
+                enabled: true,
+                ..Default::default()
+            });
+            for _ in 0..1000 {
+                let mut left: [f32; 960] =
+                    std::array::from_fn(|i| 0.1 * (std::f32::consts::TAU * i as f32 / 48.0).sin());
+                let mut right = left.map(|x| x * second);
+                meter.process_planar(&mut left, &mut right);
+            }
+            meter.get_current_lufs()
+        };
+        let mono = measure(0.0);
+        let stereo = measure(1.0);
+        assert!((mono + 23.0).abs() < 0.2, "{mono}");
+        assert!((stereo - mono - 10.0 * 2f32.log10()).abs() < 0.01);
     }
 }

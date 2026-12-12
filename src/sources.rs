@@ -1,9 +1,22 @@
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+mod cache;
+mod flight;
+use flight::{Flights, Metrics};
+type BatchFlights = Flights<(String, Option<usize>), ResolvedPlaylistBatch>;
+type SearchFlights = Flights<(String, usize, String), (String, Vec<FlatPlaylistItem>)>;
+fn shareable(
+    extractor: Option<&str>,
+    args: Option<&str>,
+    cookies: Option<&str>,
+    format: Option<&str>,
+) -> bool {
+    extractor.is_none() && args.is_none() && cookies.is_none() && format.is_none()
+}
 use dashmap::DashMap;
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 use tokio::process::Command;
 use tokio::sync::Semaphore;
 use tracing::{info, warn};
@@ -125,6 +138,13 @@ pub struct ResolvedBatch {
 
 #[derive(Clone)]
 pub struct SourceResolver {
+    tracks: Arc<Flights<String, TrackMetadata>>,
+    batches: Arc<BatchFlights>,
+    searches: Arc<SearchFlights>,
+    metrics: Arc<Metrics>,
+    budget: Duration,
+    capacity: usize,
+    writer: Arc<std::sync::Mutex<()>>,
     cache: Arc<DashMap<String, (TrackMetadata, Instant)>>,
     related_cache: Arc<DashMap<String, (Vec<FlatPlaylistItem>, Instant)>>,
     ttl: Duration,
@@ -163,9 +183,7 @@ pub fn detect_suggested_preset(title: &str, author: Option<&str>) -> Option<Stri
         || lower.contains("dubstep")
     {
         Some("bass_boost".to_string())
-    } else if lower.contains("nightcore")
-        || lower.contains("speed up")
-        || lower.contains("sped up")
+    } else if lower.contains("nightcore") || lower.contains("speed up") || lower.contains("sped up")
     {
         Some("nightcore".to_string())
     } else if lower.contains("lofi")
@@ -175,15 +193,10 @@ pub fn detect_suggested_preset(title: &str, author: Option<&str>) -> Option<Stri
         || lower.contains("study")
     {
         Some("lofi".to_string())
-    } else if lower.contains("8d audio")
-        || lower.contains("8d music")
-        || lower.contains("spatial")
+    } else if lower.contains("8d audio") || lower.contains("8d music") || lower.contains("spatial")
     {
         Some("spatial_8d".to_string())
-    } else if lower.contains("vaporwave")
-        || lower.contains("slowed")
-        || lower.contains("reverb")
-    {
+    } else if lower.contains("vaporwave") || lower.contains("slowed") || lower.contains("reverb") {
         Some("vaporwave".to_string())
     } else if lower.contains("podcast")
         || lower.contains("interview")
@@ -215,11 +228,34 @@ impl SourceResolver {
         let max_concurrent: usize = std::env::var("AXAUDIO_MAX_CONCURRENT_RESOLVES")
             .ok()
             .and_then(|v| v.parse().ok())
-            .unwrap_or(2);
+            .unwrap_or(2usize)
+            .clamp(1, Semaphore::MAX_PERMITS);
+        let capacity = std::env::var("AXAUDIO_CACHE_CAPACITY")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(1024);
+        let budget = Duration::from_secs(
+            std::env::var("AXAUDIO_RESOLVE_TIMEOUT_SECS")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(15u64)
+                .clamp(1, 3600),
+        );
 
-        let cache = Arc::new(Self::load_cache_from_disk(&Self::get_cache_file_path()));
+        let cache = Arc::new(if cfg!(test) {
+            DashMap::new()
+        } else {
+            Self::load_cache_from_disk(&Self::get_cache_file_path(), capacity)
+        });
 
         Self {
+            tracks: Default::default(),
+            batches: Default::default(),
+            searches: Default::default(),
+            metrics: Default::default(),
+            writer: Default::default(),
+            capacity,
+            budget,
             cache,
             related_cache: Arc::new(DashMap::new()),
             ttl: Duration::from_secs(3600 * 4), // 4 horas de TTL para streams de audio
@@ -227,83 +263,6 @@ impl SourceResolver {
             process_semaphore: Arc::new(Semaphore::new(max_concurrent)),
             http_client,
         }
-    }
-
-    /// Ruta al archivo persistente opcional de caché de streams en disco
-    pub fn get_cache_file_path() -> PathBuf {
-        if let Ok(path) = std::env::var("AXAUDIO_CACHE_FILE") {
-            PathBuf::from(path)
-        } else if let Ok(settings_path) = std::env::var("AXAUDIO_GUILD_SETTINGS_FILE") {
-            let p = PathBuf::from(settings_path);
-            if let Some(parent) = p.parent() {
-                parent.join("resolver_cache.json")
-            } else {
-                PathBuf::from("settings/resolver_cache.json")
-            }
-        } else {
-            PathBuf::from("settings/resolver_cache.json")
-        }
-    }
-
-    /// Carga la caché de resolución previamente persistida en disco, descartando URLs expiradas
-    pub fn load_cache_from_disk(path: &std::path::Path) -> DashMap<String, (TrackMetadata, Instant)> {
-        let map = DashMap::new();
-        if path.exists() {
-            if let Ok(data) = std::fs::read_to_string(path) {
-                if let Ok(entries) = serde_json::from_str::<std::collections::HashMap<String, TrackMetadata>>(&data) {
-                    let mut loaded_count = 0;
-                    for (k, meta) in entries {
-                        if !meta.is_url_expired_or_expiring() {
-                            map.insert(k, (meta, Instant::now()));
-                            loaded_count += 1;
-                        }
-                    }
-                    if loaded_count > 0 {
-                        info!(count = loaded_count, path = ?path, "Caché del resolvedor de fuentes cargada exitosamente desde disco");
-                    }
-                }
-            }
-        }
-        map
-    }
-
-    /// Persiste las pistas vigentes en la caché de memoria a disco para acelerar reinicios
-    pub fn persist_cache_to_disk(&self, path: &std::path::Path) {
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let mut map = std::collections::HashMap::new();
-        for item in self.cache.iter() {
-            let (meta, cached_at) = item.value();
-            if cached_at.elapsed() < self.ttl && !meta.is_url_expired_or_expiring() {
-                map.insert(item.key().clone(), meta.clone());
-            }
-        }
-        if !map.is_empty() {
-            if let Ok(json) = serde_json::to_string(&map) {
-                let _ = std::fs::write(path, json);
-            }
-        }
-    }
-
-    /// Limpia entradas expiradas de la caché en memoria según el TTL
-    pub fn prune_cache(&self) {
-        self.cache.retain(|_, (_, ts)| ts.elapsed() < self.ttl);
-        self.related_cache.retain(|_, (_, ts)| ts.elapsed() < Duration::from_secs(1200));
-    }
-
-    /// Invalida las entradas de la caché que coincidan o contengan la URL/query indicada
-    pub fn invalidate_cache(&self, query_or_url: &str) {
-        let q = query_or_url.trim();
-        if q.is_empty() {
-            return;
-        }
-        self.cache.retain(|k, _| k != q && !k.starts_with(q) && !k.contains(q));
-    }
-
-    /// Retorna el número de pistas actualmente almacenadas en caché
-    pub fn cache_size(&self) -> usize {
-        self.cache.len()
     }
 
     /// Detecta y parsea identificadores y tipos de entidades de Spotify (web o URI spotify:...)
@@ -328,13 +287,25 @@ impl SourceResolver {
         if clean.contains("spotify.com/") {
             let path = clean.split('?').next().unwrap_or(clean);
             for (seg, ctor) in [
-                ("/track/", SpotifyEntity::Track as fn(String) -> SpotifyEntity),
-                ("/playlist/", SpotifyEntity::Playlist as fn(String) -> SpotifyEntity),
-                ("/album/", SpotifyEntity::Album as fn(String) -> SpotifyEntity),
+                (
+                    "/track/",
+                    SpotifyEntity::Track as fn(String) -> SpotifyEntity,
+                ),
+                (
+                    "/playlist/",
+                    SpotifyEntity::Playlist as fn(String) -> SpotifyEntity,
+                ),
+                (
+                    "/album/",
+                    SpotifyEntity::Album as fn(String) -> SpotifyEntity,
+                ),
             ] {
                 if let Some(pos) = path.find(seg) {
                     let rest = &path[pos + seg.len()..];
-                    let id: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '-').collect();
+                    let id: String = rest
+                        .chars()
+                        .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '-')
+                        .collect();
                     if !id.is_empty() {
                         return Some(ctor(id));
                     }
@@ -345,18 +316,19 @@ impl SourceResolver {
         None
     }
 
-/// Cadena completa de clientes de Convx para resolución de audio en YouTube:
-/// 1. visionos: cliente principal sin autenticación, entrega flujos directos Opus/AAC sin SABR ni PO-token
-/// 2. android_vr: cliente Oculus VR ligero sin requerimiento de login
-/// 3. ios: cliente móvil estable
-/// 4. tv_simply: cliente embebido (PS4) para saltar restricciones de edad sin login
-/// 5. web_music: YouTube Music catálogo web
-/// 6. android: cliente Android estándar
-/// 7. tv: Smart TV (Tizen / Samsung)
-/// 8. web: cliente Web de escritorio con soporte de PO-token
-pub const CONVX_DEFAULT_CLIENTS: &str = "visionos,android_vr,ios,tv_simply,web_music,android,tv,web";
-pub const CONVX_PRIMARY_CLIENT: &str = "visionos";
-pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,android,tv,web";
+    /// Cadena completa de clientes de Convx para resolución de audio en YouTube:
+    /// 1. visionos: cliente principal sin autenticación, entrega flujos directos Opus/AAC sin SABR ni PO-token
+    /// 2. android_vr: cliente Oculus VR ligero sin requerimiento de login
+    /// 3. ios: cliente móvil estable
+    /// 4. tv_simply: cliente embebido (PS4) para saltar restricciones de edad sin login
+    /// 5. web_music: YouTube Music catálogo web
+    /// 6. android: cliente Android estándar
+    /// 7. tv: Smart TV (Tizen / Samsung)
+    /// 8. web: cliente Web de escritorio con soporte de PO-token
+    pub const CONVX_DEFAULT_CLIENTS: &str =
+        "visionos,android_vr,ios,tv_simply,web_music,android,tv,web";
+    pub const CONVX_PRIMARY_CLIENT: &str = "visionos";
+    pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,android,tv,web";
 
     /// Aplica los argumentos de extractor por defecto (PO tokens + player clients + authcheck).
     /// La sintaxis `youtube:pot_bgutil_webpo` es la que yt-dlp (≥2026) reconoce; la antigua
@@ -378,7 +350,10 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
             let default_clients = std::env::var("YTDLP_PLAYER_CLIENTS")
                 .unwrap_or_else(|_| Self::CONVX_DEFAULT_CLIENTS.to_string());
             cmd.arg("--extractor-args")
-                .arg(format!("youtube:pot_bgutil_webpo:base_url={}", pot_provider_url))
+                .arg(format!(
+                    "youtube:pot_bgutil_webpo:base_url={}",
+                    pot_provider_url
+                ))
                 .arg("--extractor-args")
                 .arg(format!("youtube:player_client={}", default_clients));
             // Con cookies presentes, yt-dlp exige saltar el auth-check en playlists.
@@ -426,7 +401,10 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
         q.contains("playlist?list=")
             || q.contains("&list=")
             || q.contains("?list=")
-            || matches!(Self::parse_spotify_url(q), Some(SpotifyEntity::Playlist(_)) | Some(SpotifyEntity::Album(_)))
+            || matches!(
+                Self::parse_spotify_url(q),
+                Some(SpotifyEntity::Playlist(_)) | Some(SpotifyEntity::Album(_))
+            )
     }
 
     /// Detecta si una URL o consulta es un Mix o Radio dinámica de YouTube (list=RD...)
@@ -447,16 +425,16 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
                 return Some(format!("https://www.youtube.com/watch?v={}", id));
             }
         }
-        if url.contains("youtu.be/") {
-            if let Some(pos) = url.find("youtu.be/") {
-                let rest = &url[pos + 9..];
-                let id: String = rest
-                    .chars()
-                    .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '-')
-                    .collect();
-                if !id.is_empty() {
-                    return Some(format!("https://www.youtube.com/watch?v={}", id));
-                }
+        if url.contains("youtu.be/")
+            && let Some(pos) = url.find("youtu.be/")
+        {
+            let rest = &url[pos + 9..];
+            let id: String = rest
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '-')
+                .collect();
+            if !id.is_empty() {
+                return Some(format!("https://www.youtube.com/watch?v={}", id));
             }
         }
         None
@@ -466,10 +444,8 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
     pub fn extract_clen_from_url(url: &str) -> Option<u64> {
         let needle = if let Some(pos) = url.find("clen=") {
             Some(&url[pos + 5..])
-        } else if let Some(pos) = url.find("clen%3D") {
-            Some(&url[pos + 7..])
         } else {
-            None
+            url.find("clen%3D").map(|pos| &url[pos + 7..])
         };
 
         if let Some(after) = needle {
@@ -494,7 +470,8 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
             return true;
         }
 
-        let is_google_cdn = stream_url.contains("googlevideo.com") || stream_url.contains("/videoplayback");
+        let is_google_cdn =
+            stream_url.contains("googlevideo.com") || stream_url.contains("/videoplayback");
         let mut req = client
             .get(stream_url)
             .header(reqwest::header::RANGE, "bytes=0-0")
@@ -530,7 +507,8 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
         match req.send().await {
             Ok(resp) => {
                 let status = resp.status();
-                let ok = status == reqwest::StatusCode::PARTIAL_CONTENT || status == reqwest::StatusCode::OK;
+                let ok = status == reqwest::StatusCode::PARTIAL_CONTENT
+                    || status == reqwest::StatusCode::OK;
                 if !ok {
                     warn!(status = %status, url = %stream_url, "Stream pre-flight validation (Range: bytes=0-0) fue rechazado por el CDN");
                 }
@@ -556,18 +534,25 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
 
         for dir in dir_candidates.into_iter().flatten() {
             let path = PathBuf::from(&dir);
-            if path.is_dir() {
-                if let Ok(mut entries) = tokio::fs::read_dir(&path).await {
-                    while let Ok(Some(entry)) = entries.next_entry().await {
-                        let entry_path = entry.path();
-                        if entry_path.is_file() {
-                            let is_txt = entry_path.extension().map(|ext| ext == "txt").unwrap_or(false);
-                            let has_content = entry_path.metadata().map(|m| m.len() > 100).unwrap_or(false);
-                            if is_txt && has_content {
-                                if let Some(s) = entry_path.to_str() {
-                                    pool.push(s.to_string());
-                                }
-                            }
+            if path.is_dir()
+                && let Ok(mut entries) = tokio::fs::read_dir(&path).await
+            {
+                while let Ok(Some(entry)) = entries.next_entry().await {
+                    let entry_path = entry.path();
+                    if entry_path.is_file() {
+                        let is_txt = entry_path
+                            .extension()
+                            .map(|ext| ext == "txt")
+                            .unwrap_or(false);
+                        let has_content = entry_path
+                            .metadata()
+                            .map(|m| m.len() > 100)
+                            .unwrap_or(false);
+                        if is_txt
+                            && has_content
+                            && let Some(s) = entry_path.to_str()
+                        {
+                            pool.push(s.to_string());
                         }
                     }
                 }
@@ -617,7 +602,12 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
         max_items: Option<usize>,
     ) -> Result<FlatPlaylist, String> {
         let query_trimmed = query.trim();
-        let _permit = self.process_semaphore.acquire().await.map_err(|e| format!("Fallo adquiriendo semáforo de proceso para flat-playlist: {}", e))?;
+        let _permit = self.process_semaphore.acquire().await.map_err(|e| {
+            format!(
+                "Fallo adquiriendo semáforo de proceso para flat-playlist: {}",
+                e
+            )
+        })?;
         let mut cmd = Command::new("yt-dlp");
         cmd.kill_on_drop(true);
         cmd.env("PYTHONOPTIMIZE", "1");
@@ -626,33 +616,43 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
         cmd.arg("--dump-single-json");
         cmd.arg("--no-warnings");
 
-        let cache_dir = std::env::var("YTDLP_CACHE_DIR").unwrap_or_else(|_| "/tmp/yt-dlp-cache".to_string());
+        let cache_dir =
+            std::env::var("YTDLP_CACHE_DIR").unwrap_or_else(|_| "/tmp/yt-dlp-cache".to_string());
         if !cache_dir.is_empty() && cache_dir != "none" {
             cmd.arg("--cache-dir").arg(cache_dir);
         }
 
-        let playlist_max = if let Some(m) = max_items {
-            m.to_string()
-        } else if Self::is_youtube_mix_url(query_trimmed) {
-            std::env::var("YTDLP_PLAYLIST_MIX_MAX")
-                .or_else(|_| std::env::var("YTDLP_PLAYLIST_MAX"))
-                .unwrap_or_else(|_| "25".to_string())
+        let configured = if Self::is_youtube_mix_url(query_trimmed) {
+            std::env::var("YTDLP_PLAYLIST_MIX_MAX").or_else(|_| std::env::var("YTDLP_PLAYLIST_MAX"))
         } else {
-            std::env::var("YTDLP_PLAYLIST_MAX").unwrap_or_else(|_| "25".to_string())
+            std::env::var("YTDLP_PLAYLIST_MAX")
         };
-        cmd.arg("--playlist-end").arg(playlist_max);
+        let cap = configured
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .filter(|&n| n > 0)
+            .unwrap_or(25);
+        let playlist_max = max_items.unwrap_or(cap).clamp(1, cap);
+        cmd.arg("--playlist-end").arg(playlist_max.to_string());
 
-        let default_search = std::env::var("YTDLP_DEFAULT_SEARCH").unwrap_or_else(|_| "ytsearch:".to_string());
+        let default_search =
+            std::env::var("YTDLP_DEFAULT_SEARCH").unwrap_or_else(|_| "ytsearch:".to_string());
         cmd.arg("--default-search").arg(default_search);
 
-        let remote_components = std::env::var("YTDLP_REMOTE_COMPONENTS").unwrap_or_else(|_| "ejs:github".to_string());
+        let remote_components =
+            std::env::var("YTDLP_REMOTE_COMPONENTS").unwrap_or_else(|_| "ejs:github".to_string());
         if !remote_components.is_empty() && remote_components != "none" {
             cmd.arg("--remote-components").arg(remote_components);
         }
 
-        let js_runtimes = std::env::var("YTDLP_JS_RUNTIMES").unwrap_or_else(|_| "deno,quickjs".to_string());
+        let js_runtimes =
+            std::env::var("YTDLP_JS_RUNTIMES").unwrap_or_else(|_| "deno,quickjs".to_string());
         if !js_runtimes.is_empty() && js_runtimes != "none" {
-            for rt in js_runtimes.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            for rt in js_runtimes
+                .split(',')
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+            {
                 cmd.arg("--js-runtimes").arg(rt);
             }
         }
@@ -705,7 +705,7 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
 
         let mut entries = Vec::new();
         if let Some(items) = val.get("entries").and_then(|e| e.as_array()) {
-            for item in items {
+            for item in items.iter().take(playlist_max) {
                 let item_title = item
                     .get("title")
                     .and_then(|t| t.as_str())
@@ -766,7 +766,12 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
         custom_format: Option<&str>,
     ) -> Result<TrackMetadata, String> {
         let query_trimmed = query.trim();
-        let _permit = self.process_semaphore.acquire().await.map_err(|e| format!("Fallo adquiriendo semáforo de proceso para pista individual: {}", e))?;
+        let _permit = self.process_semaphore.acquire().await.map_err(|e| {
+            format!(
+                "Fallo adquiriendo semáforo de proceso para pista individual: {}",
+                e
+            )
+        })?;
         let mut cmd = Command::new("yt-dlp");
         cmd.kill_on_drop(true);
         cmd.env("PYTHONOPTIMIZE", "1");
@@ -775,12 +780,14 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
         cmd.arg("--dump-single-json");
         cmd.arg("--no-warnings");
 
-        let cache_dir = std::env::var("YTDLP_CACHE_DIR").unwrap_or_else(|_| "/tmp/yt-dlp-cache".to_string());
+        let cache_dir =
+            std::env::var("YTDLP_CACHE_DIR").unwrap_or_else(|_| "/tmp/yt-dlp-cache".to_string());
         if !cache_dir.is_empty() && cache_dir != "none" {
             cmd.arg("--cache-dir").arg(cache_dir);
         }
 
-        let default_format = "ba[format_id=251]/ba[acodec=opus]/ba[ext=webm]/bestaudio[ext=m4a]/bestaudio/best";
+        let default_format =
+            "ba[format_id=251]/ba[acodec=opus]/ba[ext=webm]/bestaudio[ext=m4a]/bestaudio/best";
         let format = if let Some(fmt) = custom_format {
             fmt.to_string()
         } else {
@@ -788,17 +795,24 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
         };
         cmd.arg("--format").arg(format);
 
-        let default_search = std::env::var("YTDLP_DEFAULT_SEARCH").unwrap_or_else(|_| "ytsearch:".to_string());
+        let default_search =
+            std::env::var("YTDLP_DEFAULT_SEARCH").unwrap_or_else(|_| "ytsearch:".to_string());
         cmd.arg("--default-search").arg(default_search);
 
-        let remote_components = std::env::var("YTDLP_REMOTE_COMPONENTS").unwrap_or_else(|_| "ejs:github".to_string());
+        let remote_components =
+            std::env::var("YTDLP_REMOTE_COMPONENTS").unwrap_or_else(|_| "ejs:github".to_string());
         if !remote_components.is_empty() && remote_components != "none" {
             cmd.arg("--remote-components").arg(remote_components);
         }
 
-        let js_runtimes = std::env::var("YTDLP_JS_RUNTIMES").unwrap_or_else(|_| "deno,quickjs".to_string());
+        let js_runtimes =
+            std::env::var("YTDLP_JS_RUNTIMES").unwrap_or_else(|_| "deno,quickjs".to_string());
         if !js_runtimes.is_empty() && js_runtimes != "none" {
-            for rt in js_runtimes.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            for rt in js_runtimes
+                .split(',')
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+            {
                 cmd.arg("--js-runtimes").arg(rt);
             }
         }
@@ -844,19 +858,30 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
         let val: serde_json::Value = serde_json::from_str(&json_str)
             .map_err(|e| format!("Error parseando salida JSON de yt-dlp: {:?}", e))?;
 
-        let entries_first = val.get("entries").and_then(|arr| arr.as_array()).and_then(|arr| arr.first());
+        let entries_first = val
+            .get("entries")
+            .and_then(|arr| arr.as_array())
+            .and_then(|arr| arr.first());
 
         let stream_url = val
             .get("url")
             .and_then(|u| u.as_str())
-            .or_else(|| entries_first.and_then(|item| item.get("url")).and_then(|u| u.as_str()))
+            .or_else(|| {
+                entries_first
+                    .and_then(|item| item.get("url"))
+                    .and_then(|u| u.as_str())
+            })
             .ok_or_else(|| "No se encontró stream_url de audio para la pista".to_string())?;
 
         let title = val
             .get("title")
             .and_then(|t| t.as_str())
             .filter(|t| !t.starts_with("ytsearch") && !t.starts_with("scsearch"))
-            .or_else(|| entries_first.and_then(|e| e.get("title")).and_then(|t| t.as_str()))
+            .or_else(|| {
+                entries_first
+                    .and_then(|e| e.get("title"))
+                    .and_then(|t| t.as_str())
+            })
             .unwrap_or("Pista Desconocida")
             .to_string();
 
@@ -872,10 +897,11 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
             .unwrap_or(query_trimmed)
             .to_string();
 
-        let duration_secs = val
-            .get("duration")
-            .and_then(|d| d.as_u64())
-            .or_else(|| entries_first.and_then(|e| e.get("duration")).and_then(|d| d.as_u64()));
+        let duration_secs = val.get("duration").and_then(|d| d.as_u64()).or_else(|| {
+            entries_first
+                .and_then(|e| e.get("duration"))
+                .and_then(|d| d.as_u64())
+        });
 
         let author = val
             .get("uploader")
@@ -892,7 +918,9 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
             .get("thumbnail")
             .and_then(|t| t.as_str())
             .or_else(|| {
-                entries_first.and_then(|e| e.get("thumbnail")).and_then(|t| t.as_str())
+                entries_first
+                    .and_then(|e| e.get("thumbnail"))
+                    .and_then(|t| t.as_str())
             })
             .or_else(|| {
                 val.get("thumbnails")
@@ -914,7 +942,8 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
         // el CDN rechaza la descarga con 403.
         // Regla Convx: se descartan cabeceras `Cookie` si el stream apunta a googlevideo.com
         // porque el CDN rechaza cookies de cuenta con 403 Forbidden en URLs firmadas.
-        let is_google_stream = stream_url.contains("googlevideo.com") || stream_url.contains("/videoplayback");
+        let is_google_stream =
+            stream_url.contains("googlevideo.com") || stream_url.contains("/videoplayback");
         let stream_headers: Vec<(String, String)> = val
             .get("http_headers")
             .or_else(|| entries_first.and_then(|e| e.get("http_headers")))
@@ -953,35 +982,25 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
             })
             .unwrap_or_default();
 
-        let stream_content_length = val
-            .get("filesize")
-            .or_else(|| val.get("filesize_approx"))
-            .or_else(|| val.get("content_length"))
-            .or_else(|| entries_first.and_then(|e| e.get("filesize")))
-            .or_else(|| entries_first.and_then(|e| e.get("filesize_approx")))
-            .or_else(|| entries_first.and_then(|e| e.get("content_length")))
+        // Never use filesize_approx or an unrelated format as a byte range boundary.
+        let exact_size = |item: &serde_json::Value| {
+            item.get("filesize")
+                .and_then(|v| v.as_u64())
+                .or_else(|| item.get("content_length").and_then(|v| v.as_u64()))
+                .filter(|n| *n > 0)
+        };
+        let stream_content_length = Self::extract_clen_from_url(stream_url)
+            .filter(|n| *n > 0)
+            .or_else(|| exact_size(&val))
+            .or_else(|| entries_first.and_then(exact_size))
             .or_else(|| {
-                val.get("requested_formats")
-                    .and_then(|arr| arr.as_array())
-                    .and_then(|arr| arr.iter().find(|fmt| fmt.get("acodec").map(|a| a != "none").unwrap_or(true)))
-                    .and_then(|fmt| {
-                        fmt.get("filesize")
-                            .or_else(|| fmt.get("filesize_approx"))
-                            .or_else(|| fmt.get("content_length"))
-                    })
-            })
-            .or_else(|| {
-                val.get("formats")
-                    .and_then(|arr| arr.as_array())
-                    .and_then(|arr| arr.iter().rev().find(|fmt| fmt.get("acodec").map(|a| a != "none").unwrap_or(true)))
-                    .and_then(|fmt| {
-                        fmt.get("filesize")
-                            .or_else(|| fmt.get("filesize_approx"))
-                            .or_else(|| fmt.get("content_length"))
-                    })
-            })
-            .and_then(|c| c.as_u64())
-            .or_else(|| Self::extract_clen_from_url(stream_url));
+                ["requested_formats", "formats"]
+                    .into_iter()
+                    .filter_map(|key| val.get(key)?.as_array())
+                    .flatten()
+                    .find(|item| item.get("url").and_then(|v| v.as_str()) == Some(stream_url))
+                    .and_then(exact_size)
+            });
 
         let is_live = val
             .get("is_live")
@@ -1016,29 +1035,47 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
         custom_cookies: Option<&str>,
         custom_format: Option<&str>,
     ) -> Result<TrackMetadata, String> {
+        let key = shareable(
+            custom_extractor_args,
+            custom_extra_args,
+            custom_cookies,
+            custom_format,
+        )
+        .then(|| query.trim().to_owned());
+        self.tracks
+            .run(
+                key,
+                self.budget,
+                &self.metrics,
+                self.resolve_single_inner(
+                    query,
+                    custom_extractor_args,
+                    custom_extra_args,
+                    custom_cookies,
+                    custom_format,
+                ),
+            )
+            .await
+    }
+
+    async fn resolve_single_inner(
+        &self,
+        query: &str,
+        custom_extractor_args: Option<&str>,
+        custom_extra_args: Option<&str>,
+        custom_cookies: Option<&str>,
+        custom_format: Option<&str>,
+    ) -> Result<TrackMetadata, String> {
         let query_trimmed = query.trim();
 
-        // 1. Revisar caché en memoria (considerando el formato solicitado)
-        let cache_key = if let Some(fmt) = custom_format {
-            format!("{}##fmt={}", query_trimmed, fmt)
-        } else {
-            query_trimmed.to_string()
-        };
-
-        if custom_extractor_args.is_none() && custom_extra_args.is_none() && custom_cookies.is_none() {
-            if let Some(entry) = self.cache.get(&cache_key) {
-                let (meta, cached_at) = entry.value();
-                if cached_at.elapsed() < self.ttl && !meta.is_url_expired_or_expiring() {
-                    // Pre-flight check antes de retornar de caché (estilo Convx)
-                    if Self::validate_stream_url(&self.http_client, &meta.stream_url, &meta.stream_headers).await {
-                        info!(query = %query_trimmed, title = %meta.title, "Acierto en caché verificado del resolvedor de fuentes");
-                        return Ok(meta.clone());
-                    } else {
-                        warn!(query = %query_trimmed, title = %meta.title, "Stream en caché rechazado por CDN (403/expirado); purgando entrada...");
-                        self.cache.remove(&cache_key);
-                    }
-                }
-            }
+        let public = shareable(
+            custom_extractor_args,
+            custom_extra_args,
+            custom_cookies,
+            custom_format,
+        );
+        if public && let Some(meta) = self.cached_track(query_trimmed).await {
+            return Ok(meta);
         }
 
         // 2. Stream directo
@@ -1103,11 +1140,15 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
         }
 
         // 2.5. Si no es URL directa ni prefijo especial (scsearch:, bcsearch:), resolver video con InnerTube nativo (~30ms)
-        let is_direct_url = query_trimmed.starts_with("http://") || query_trimmed.starts_with("https://");
-        let has_special_prefix = query_trimmed.starts_with("scsearch:") || query_trimmed.starts_with("bcsearch:");
+        let is_direct_url =
+            query_trimmed.starts_with("http://") || query_trimmed.starts_with("https://");
+        let has_special_prefix =
+            query_trimmed.starts_with("scsearch:") || query_trimmed.starts_with("bcsearch:");
 
         let resolved_target = if !is_direct_url && !has_special_prefix {
-            let clean_q = query_trimmed.strip_prefix("ytsearch:").unwrap_or(query_trimmed);
+            let clean_q = query_trimmed
+                .strip_prefix("ytsearch:")
+                .unwrap_or(query_trimmed);
             match self.search_innertube(clean_q, 1).await {
                 Ok(entries) if !entries.is_empty() => {
                     info!(
@@ -1124,26 +1165,12 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
             query_trimmed.to_string()
         };
 
-        // Si se resolvió a una URL de video y ya estaba en caché, retornar inmediatamente sin invocar yt-dlp
-        if resolved_target != query_trimmed && custom_extractor_args.is_none() && custom_extra_args.is_none() && custom_cookies.is_none() {
-            let target_cache_key = if let Some(fmt) = custom_format {
-                format!("{}##fmt={}", resolved_target, fmt)
-            } else {
-                resolved_target.clone()
-            };
-            if let Some(entry) = self.cache.get(&target_cache_key) {
-                let (meta, cached_at) = entry.value();
-                if cached_at.elapsed() < self.ttl && !meta.is_url_expired_or_expiring() {
-                    if Self::validate_stream_url(&self.http_client, &meta.stream_url, &meta.stream_headers).await {
-                        info!(query = %query_trimmed, resolved = %resolved_target, title = %meta.title, "Acierto en caché verificado del resolvedor tras resolución InnerTube");
-                        self.cache.insert(cache_key, (meta.clone(), Instant::now()));
-                        return Ok(meta.clone());
-                    } else {
-                        warn!(query = %query_trimmed, resolved = %resolved_target, title = %meta.title, "Stream en caché por resolved_target rechazado por CDN; purgando...");
-                        self.cache.remove(&target_cache_key);
-                    }
-                }
-            }
+        if public
+            && resolved_target != query_trimmed
+            && let Some(meta) = self.cached_track(&resolved_target).await
+        {
+            self.store_track(query_trimmed, &meta);
+            return Ok(meta);
         }
 
         // 3. Resolución con estrategia jerárquica de clientes (inspirada en Convx):
@@ -1151,33 +1178,75 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
         // Tier 2 (Fallback clients): android_vr, ios, tv_simply, web_music, android, tv, web (anónimos)
         // Tier 3 (Pool de cookies): si fallan los clientes anónimos y existen cookies disponibles
         let primary_result = if let Some(c) = custom_cookies {
-            self.run_single_track_cmd(&resolved_target, custom_extractor_args, custom_extra_args, Some(c), custom_format).await
+            self.run_single_track_cmd(
+                &resolved_target,
+                custom_extractor_args,
+                custom_extra_args,
+                Some(c),
+                custom_format,
+            )
+            .await
         } else if custom_extractor_args.is_some() || std::env::var("YTDLP_PLAYER_CLIENTS").is_ok() {
             // Si el llamador especificó extractor_args o el operador definió YTDLP_PLAYER_CLIENTS en env, respetarlo directamente
-            self.run_single_track_cmd(&resolved_target, custom_extractor_args, custom_extra_args, None, custom_format).await
+            self.run_single_track_cmd(
+                &resolved_target,
+                custom_extractor_args,
+                custom_extra_args,
+                None,
+                custom_format,
+            )
+            .await
         } else {
             // Tier 1: visionos rápido anónimo
-            let primary_client_args = format!("youtube:player_client={}", Self::CONVX_PRIMARY_CLIENT);
-            let mut attempt = self.run_single_track_cmd(&resolved_target, Some(&primary_client_args), custom_extra_args, None, custom_format).await;
+            let primary_client_args =
+                format!("youtube:player_client={}", Self::CONVX_PRIMARY_CLIENT);
+            let mut attempt = self
+                .run_single_track_cmd(
+                    &resolved_target,
+                    Some(&primary_client_args),
+                    custom_extra_args,
+                    None,
+                    custom_format,
+                )
+                .await;
 
-            if let Ok(ref meta) = attempt {
-                if !Self::validate_stream_url(&self.http_client, &meta.stream_url, &meta.stream_headers).await {
-                    warn!(title = %meta.title, "Stream visionos no superó validación CDN (403/inactivo); activando fallback jerárquico Convx...");
-                    attempt = Err("Validación CDN falló para cliente visionos".to_string());
-                }
+            if let Ok(ref meta) = attempt
+                && !Self::validate_stream_url(
+                    &self.http_client,
+                    &meta.stream_url,
+                    &meta.stream_headers,
+                )
+                .await
+            {
+                warn!(title = %meta.title, "Stream visionos no superó validación CDN (403/inactivo); activando fallback jerárquico Convx...");
+                attempt = Err("Validación CDN falló para cliente visionos".to_string());
             }
 
             // Tier 2: Clientes fallback de Convx (android_vr, ios, tv_simply, web_music, android, tv, web)
             if attempt.is_err() {
                 warn!(query = %resolved_target, "Tier 1 (visionos) no disponible o bloqueado; intentando clientes fallback Convx...");
-                let fallback_client_args = format!("youtube:player_client={}", Self::CONVX_FALLBACK_CLIENTS);
-                attempt = self.run_single_track_cmd(&resolved_target, Some(&fallback_client_args), custom_extra_args, None, custom_format).await;
+                let fallback_client_args =
+                    format!("youtube:player_client={}", Self::CONVX_FALLBACK_CLIENTS);
+                attempt = self
+                    .run_single_track_cmd(
+                        &resolved_target,
+                        Some(&fallback_client_args),
+                        custom_extra_args,
+                        None,
+                        custom_format,
+                    )
+                    .await;
 
-                if let Ok(ref meta) = attempt {
-                    if !Self::validate_stream_url(&self.http_client, &meta.stream_url, &meta.stream_headers).await {
-                        warn!(title = %meta.title, "Stream fallback Convx no superó validación CDN");
-                        attempt = Err("Validación CDN falló para clientes fallback Convx".to_string());
-                    }
+                if let Ok(ref meta) = attempt
+                    && !Self::validate_stream_url(
+                        &self.http_client,
+                        &meta.stream_url,
+                        &meta.stream_headers,
+                    )
+                    .await
+                {
+                    warn!(title = %meta.title, "Stream fallback Convx no superó validación CDN");
+                    attempt = Err("Validación CDN falló para clientes fallback Convx".to_string());
                 }
             }
 
@@ -1187,18 +1256,31 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
                 if !cookie_pool.is_empty() {
                     warn!(query = %resolved_target, "Clientes anónimos Convx fallaron; probando pool de cookies multi-cuenta...");
                     let total = cookie_pool.len();
-                    let start_idx = self.cookie_rotation_index.fetch_add(1, Ordering::Relaxed) % total;
+                    let start_idx =
+                        self.cookie_rotation_index.fetch_add(1, Ordering::Relaxed) % total;
                     for i in 0..total {
                         let idx = (start_idx + i) % total;
                         let cookie_file = &cookie_pool[idx];
                         match self
-                            .run_single_track_cmd(&resolved_target, custom_extractor_args, custom_extra_args, Some(cookie_file), custom_format)
+                            .run_single_track_cmd(
+                                &resolved_target,
+                                custom_extractor_args,
+                                custom_extra_args,
+                                Some(cookie_file),
+                                custom_format,
+                            )
                             .await
                         {
                             Ok(meta) => {
-                                if Self::validate_stream_url(&self.http_client, &meta.stream_url, &meta.stream_headers).await {
-                                    attempt = Ok(meta);
-                                    break;
+                                if Self::validate_stream_url(
+                                    &self.http_client,
+                                    &meta.stream_url,
+                                    &meta.stream_headers,
+                                )
+                                .await
+                                {
+                                    // Authenticated results must never reach the persistent cache.
+                                    return Ok(meta);
                                 }
                             }
                             Err(e) => {
@@ -1214,19 +1296,25 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
 
         match primary_result {
             Ok(meta) => {
-                self.cache.insert(cache_key, (meta.clone(), Instant::now()));
-                if resolved_target != query_trimmed {
-                    self.cache.insert(resolved_target.clone(), (meta.clone(), Instant::now()));
+                if public {
+                    self.store_track(query_trimmed, &meta);
+                    if resolved_target != query_trimmed {
+                        self.store_track(&resolved_target, &meta);
+                    }
                 }
                 Ok(meta)
             }
             Err(e) => {
                 // Cascading failover: Si no es una URL directa (o es búsqueda) y falló en YouTube, intentar SoundCloud
-                let is_url = query_trimmed.starts_with("http://") || query_trimmed.starts_with("https://");
-                let has_other_prefix = query_trimmed.starts_with("scsearch:") || query_trimmed.starts_with("bcsearch:");
+                let is_url =
+                    query_trimmed.starts_with("http://") || query_trimmed.starts_with("https://");
+                let has_other_prefix = query_trimmed.starts_with("scsearch:")
+                    || query_trimmed.starts_with("bcsearch:");
 
                 if !is_url && !has_other_prefix {
-                    let clean_query = query_trimmed.strip_prefix("ytsearch:").unwrap_or(query_trimmed);
+                    let clean_query = query_trimmed
+                        .strip_prefix("ytsearch:")
+                        .unwrap_or(query_trimmed);
                     let sc_query = format!("scsearch:{}", clean_query);
                     warn!(
                         yt_error = %e,
@@ -1235,12 +1323,20 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
                     );
 
                     match self
-                        .run_single_track_cmd(&sc_query, custom_extractor_args, custom_extra_args, None, custom_format)
+                        .run_single_track_cmd(
+                            &sc_query,
+                            custom_extractor_args,
+                            custom_extra_args,
+                            None,
+                            custom_format,
+                        )
                         .await
                     {
                         Ok(sc_meta) => {
                             info!(title = %sc_meta.title, "Pista resuelta exitosamente mediante failover de SoundCloud");
-                            self.cache.insert(cache_key, (sc_meta.clone(), Instant::now()));
+                            if public {
+                                self.store_track(query_trimmed, &sc_meta);
+                            }
                             return Ok(sc_meta);
                         }
                         Err(sc_err) => {
@@ -1267,14 +1363,26 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
 
         if let Some(c) = custom_cookies {
             return self
-                .run_flat_playlist_cmd(query_trimmed, custom_extractor_args, custom_extra_args, Some(c), max_items)
+                .run_flat_playlist_cmd(
+                    query_trimmed,
+                    custom_extractor_args,
+                    custom_extra_args,
+                    Some(c),
+                    max_items,
+                )
                 .await;
         }
 
         let cookie_pool = self.get_available_cookie_pool().await;
         if cookie_pool.is_empty() {
             return self
-                .run_flat_playlist_cmd(query_trimmed, custom_extractor_args, custom_extra_args, None, max_items)
+                .run_flat_playlist_cmd(
+                    query_trimmed,
+                    custom_extractor_args,
+                    custom_extra_args,
+                    None,
+                    max_items,
+                )
                 .await;
         }
 
@@ -1286,7 +1394,13 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
             let idx = (start_idx + i) % total;
             let cookie_file = &cookie_pool[idx];
             match self
-                .run_flat_playlist_cmd(query_trimmed, custom_extractor_args, custom_extra_args, Some(cookie_file), max_items)
+                .run_flat_playlist_cmd(
+                    query_trimmed,
+                    custom_extractor_args,
+                    custom_extra_args,
+                    Some(cookie_file),
+                    max_items,
+                )
                 .await
             {
                 Ok(playlist) => return Ok(playlist),
@@ -1301,8 +1415,14 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
             last_err = %last_err,
             "Todas las cookies del pool fallaron para flat-playlist; intentando fallback sin cookies..."
         );
-        self.run_flat_playlist_cmd(query_trimmed, custom_extractor_args, custom_extra_args, None, max_items)
-            .await
+        self.run_flat_playlist_cmd(
+            query_trimmed,
+            custom_extractor_args,
+            custom_extra_args,
+            None,
+            max_items,
+        )
+        .await
     }
 
     /// Resuelve la lista plana de una playlist / mix con rotación de cookies
@@ -1314,13 +1434,22 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
         custom_extra_args: Option<&str>,
         custom_cookies: Option<&str>,
     ) -> Result<FlatPlaylist, String> {
-        self.resolve_flat_playlist_with_limit(query, custom_extractor_args, custom_extra_args, custom_cookies, None).await
+        self.resolve_flat_playlist_with_limit(
+            query,
+            custom_extractor_args,
+            custom_extra_args,
+            custom_cookies,
+            None,
+        )
+        .await
     }
 
     /// Consulta los segmentos de intro/outro no musicales (music_offtopic) en la API pública de SponsorBlock
     pub async fn fetch_sponsorblock_segments(&self, video_id: &str) -> Vec<SkipSegment> {
         let disabled = std::env::var("AXAUDIO_SPONSORBLOCK")
-            .map(|v| v == "0" || v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("disabled"))
+            .map(|v| {
+                v == "0" || v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("disabled")
+            })
             .unwrap_or(false);
         if disabled || video_id.is_empty() {
             return Vec::new();
@@ -1354,14 +1483,12 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
         let mut segments = Vec::new();
         if let Some(arr) = val.as_array() {
             for item in arr {
-                if let Some(seg_arr) = item.get("segment").and_then(|s| s.as_array()) {
-                    if seg_arr.len() >= 2 {
-                        if let (Some(start), Some(end)) = (seg_arr[0].as_f64(), seg_arr[1].as_f64()) {
-                            if end > start {
-                                segments.push(SkipSegment { start, end });
-                            }
-                        }
-                    }
+                if let Some(seg_arr) = item.get("segment").and_then(|s| s.as_array())
+                    && seg_arr.len() >= 2
+                    && let (Some(start), Some(end)) = (seg_arr[0].as_f64(), seg_arr[1].as_f64())
+                    && end > start
+                {
+                    segments.push(SkipSegment { start, end });
                 }
             }
         }
@@ -1379,8 +1506,15 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
 
     /// Descarga y parsea el embed SSR público de Spotify (open.spotify.com/embed/{type}/{id})
     /// extrayendo el JSON estructurado de __NEXT_DATA__ sin necesidad de API keys (~40ms)
-    async fn fetch_spotify_embed(&self, entity_type: &str, entity_id: &str) -> Result<serde_json::Value, String> {
-        let embed_url = format!("https://open.spotify.com/embed/{}/{}", entity_type, entity_id);
+    async fn fetch_spotify_embed(
+        &self,
+        entity_type: &str,
+        entity_id: &str,
+    ) -> Result<serde_json::Value, String> {
+        let embed_url = format!(
+            "https://open.spotify.com/embed/{}/{}",
+            entity_type, entity_id
+        );
         let resp = self
             .http_client
             .get(&embed_url)
@@ -1394,7 +1528,10 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
             .map_err(|e| format!("Error conectando a Spotify embed: {}", e))?;
 
         if !resp.status().is_success() {
-            return Err(format!("Spotify embed devolvió status HTTP {}", resp.status()));
+            return Err(format!(
+                "Spotify embed devolvió status HTTP {}",
+                resp.status()
+            ));
         }
 
         let html = resp
@@ -1415,7 +1552,9 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
         let end_pos = html[start_pos..]
             .find("</script>")
             .map(|p| start_pos + p)
-            .ok_or_else(|| "Cierre de </script> de __NEXT_DATA__ no encontrado en Spotify".to_string())?;
+            .ok_or_else(|| {
+                "Cierre de </script> de __NEXT_DATA__ no encontrado en Spotify".to_string()
+            })?;
 
         let json_text = html[start_pos..end_pos].trim();
         let val: serde_json::Value = serde_json::from_str(json_text)
@@ -1436,7 +1575,9 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
         let data = self.fetch_spotify_embed("track", track_id).await?;
         let entity = data
             .pointer("/props/pageProps/state/data/entity")
-            .ok_or_else(|| "Estructura de entidad no encontrada en embed de Spotify track".to_string())?;
+            .ok_or_else(|| {
+                "Estructura de entidad no encontrada en embed de Spotify track".to_string()
+            })?;
 
         let title = entity
             .get("name")
@@ -1514,19 +1655,27 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
         let data = self.fetch_spotify_embed(entity_type, entity_id).await?;
         let entity = data
             .pointer("/props/pageProps/state/data/entity")
-            .ok_or_else(|| "Estructura de entidad no encontrada en embed de Spotify playlist/album".to_string())?;
+            .ok_or_else(|| {
+                "Estructura de entidad no encontrada en embed de Spotify playlist/album".to_string()
+            })?;
 
         let playlist_title = entity
             .get("name")
             .or_else(|| entity.get("title"))
             .and_then(|t| t.as_str())
-            .unwrap_or(if entity_type == "album" { "Álbum de Spotify" } else { "Playlist de Spotify" })
+            .unwrap_or(if entity_type == "album" {
+                "Álbum de Spotify"
+            } else {
+                "Playlist de Spotify"
+            })
             .to_string();
 
         let track_list = entity
             .get("trackList")
             .and_then(|t| t.as_array())
-            .ok_or_else(|| "No se encontró lista de canciones (trackList) en Spotify embed".to_string())?;
+            .ok_or_else(|| {
+                "No se encontró lista de canciones (trackList) en Spotify embed".to_string()
+            })?;
 
         if track_list.is_empty() {
             return Err("La playlist/álbum de Spotify no contiene canciones".to_string());
@@ -1561,7 +1710,11 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
                 title: item_title,
                 url: format!("ytsearch:{}", search_term),
                 duration_secs,
-                author: if !artist.is_empty() { Some(artist) } else { None },
+                author: if !artist.is_empty() {
+                    Some(artist)
+                } else {
+                    None
+                },
                 thumbnail: None,
             });
         }
@@ -1595,7 +1748,11 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
     }
 
     /// Búsqueda nativa ultrarrápida (~30-50ms) usando la API directa de YouTube InnerTube sin Python/yt-dlp
-    pub async fn search_innertube(&self, query: &str, limit: usize) -> Result<Vec<FlatPlaylistItem>, String> {
+    pub async fn search_innertube(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<FlatPlaylistItem>, String> {
         let endpoint = "https://www.youtube.com/youtubei/v1/search?prettyPrint=false";
         let body = serde_json::json!({
             "context": {
@@ -1627,7 +1784,10 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
             .map_err(|e| format!("Error de conexión con InnerTube: {}", e))?;
 
         if !response.status().is_success() {
-            return Err(format!("InnerTube devolvió status HTTP {}", response.status()));
+            return Err(format!(
+                "InnerTube devolvió status HTTP {}",
+                response.status()
+            ));
         }
 
         let resp_text = response
@@ -1708,7 +1868,11 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
     /// Extrae de forma limpia el ID de un video de YouTube a partir de una URL o cadena cruda
     pub fn extract_video_id(input: &str) -> Option<String> {
         let trimmed = input.trim();
-        if trimmed.len() == 11 && trimmed.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_') {
+        if trimmed.len() == 11
+            && trimmed
+                .chars()
+                .all(|c| c.is_alphanumeric() || c == '-' || c == '_')
+        {
             return Some(trimmed.to_string());
         }
 
@@ -1722,7 +1886,11 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
 
         if let Some(pos) = trimmed.find("youtu.be/") {
             let after = &trimmed[pos + 9..];
-            let id = after.split('?').next().and_then(|s| s.split('&').next()).unwrap_or(after);
+            let id = after
+                .split('?')
+                .next()
+                .and_then(|s| s.split('&').next())
+                .unwrap_or(after);
             if id.len() == 11 {
                 return Some(id.to_string());
             }
@@ -1733,9 +1901,13 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
 
     /// Obtiene recomendaciones afines tipo radio de YouTube Music mediante InnerTube (~35ms)
     /// con fallback automático al cliente WEB si YouTube Music no retorna recomendaciones.
-    pub async fn related_innertube(&self, video_or_url: &str, limit: usize) -> Result<Vec<FlatPlaylistItem>, String> {
-        let clean_id = Self::extract_video_id(video_or_url)
-            .unwrap_or_else(|| video_or_url.trim().to_string());
+    pub async fn related_innertube(
+        &self,
+        video_or_url: &str,
+        limit: usize,
+    ) -> Result<Vec<FlatPlaylistItem>, String> {
+        let clean_id =
+            Self::extract_video_id(video_or_url).unwrap_or_else(|| video_or_url.trim().to_string());
 
         if clean_id.is_empty() {
             return Err("Identificador de video inválido para related_innertube".to_string());
@@ -1754,7 +1926,7 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
         // 2. Intentar primero con el cliente de YouTube Music (WEB_REMIX + RDAMVM)
         match self.fetch_related_music(&clean_id, target_limit).await {
             Ok(items) if !items.is_empty() => {
-                self.related_cache.insert(clean_id, (items.clone(), Instant::now()));
+                self.bounded_insert(&self.related_cache, clean_id, items.clone(), Instant::now());
                 return Ok(items);
             }
             Ok(_) => {
@@ -1768,14 +1940,23 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
         // 3. Fallback al cliente estándar de YouTube (WEB)
         let fallback_items = self.fetch_related_web(&clean_id, target_limit).await?;
         if !fallback_items.is_empty() {
-            self.related_cache.insert(clean_id, (fallback_items.clone(), Instant::now()));
+            self.bounded_insert(
+                &self.related_cache,
+                clean_id,
+                fallback_items.clone(),
+                Instant::now(),
+            );
         }
 
         Ok(fallback_items)
     }
 
     /// Petición directa a YouTube Music InnerTube (/youtubei/v1/next con cliente WEB_REMIX y playlistId RDAMVM)
-    async fn fetch_related_music(&self, clean_id: &str, target_limit: usize) -> Result<Vec<FlatPlaylistItem>, String> {
+    async fn fetch_related_music(
+        &self,
+        clean_id: &str,
+        target_limit: usize,
+    ) -> Result<Vec<FlatPlaylistItem>, String> {
         let endpoint = "https://music.youtube.com/youtubei/v1/next?prettyPrint=false";
         let body = serde_json::json!({
             "context": {
@@ -1809,7 +1990,10 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
             .map_err(|e| format!("Error conectando a YouTube Music InnerTube: {}", e))?;
 
         if !response.status().is_success() {
-            return Err(format!("InnerTube Radio devolvió status HTTP {}", response.status()));
+            return Err(format!(
+                "InnerTube Radio devolvió status HTTP {}",
+                response.status()
+            ));
         }
 
         let resp_text = response
@@ -1849,10 +2033,10 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
                             .and_then(|s| s.as_str())
                             .and_then(parse_duration_string);
 
-                        if let Some(dur) = duration_secs {
-                            if dur < 45 || dur > 1200 {
-                                continue;
-                            }
+                        if let Some(dur) = duration_secs
+                            && (!(45..=1200).contains(&dur))
+                        {
+                            continue;
                         }
 
                         let author = video
@@ -1889,7 +2073,11 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
     }
 
     /// Fallback a YouTube WEB tradicional (/youtubei/v1/next con cliente WEB)
-    async fn fetch_related_web(&self, clean_id: &str, target_limit: usize) -> Result<Vec<FlatPlaylistItem>, String> {
+    async fn fetch_related_web(
+        &self,
+        clean_id: &str,
+        target_limit: usize,
+    ) -> Result<Vec<FlatPlaylistItem>, String> {
         let endpoint = "https://www.youtube.com/youtubei/v1/next?prettyPrint=false";
         let body = serde_json::json!({
             "context": {
@@ -1919,7 +2107,10 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
             .map_err(|e| format!("Error conectando a YouTube WEB InnerTube: {}", e))?;
 
         if !response.status().is_success() {
-            return Err(format!("InnerTube WEB devolvió status HTTP {}", response.status()));
+            return Err(format!(
+                "InnerTube WEB devolvió status HTTP {}",
+                response.status()
+            ));
         }
 
         let resp_text = response
@@ -1933,7 +2124,9 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
         let mut results = Vec::new();
 
         let items_opt = json_data
-            .pointer("/contents/twoColumnWatchNextResults/secondaryResults/secondaryResults/results")
+            .pointer(
+                "/contents/twoColumnWatchNextResults/secondaryResults/secondaryResults/results",
+            )
             .and_then(|c| c.as_array());
 
         if let Some(items) = items_opt {
@@ -1959,10 +2152,10 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
                             .and_then(|s| s.as_str())
                             .and_then(parse_duration_string);
 
-                        if let Some(dur) = duration_secs {
-                            if dur < 45 || dur > 1200 {
-                                continue;
-                            }
+                        if let Some(dur) = duration_secs
+                            && (!(45..=1200).contains(&dur))
+                        {
+                            continue;
                         }
 
                         let author = video
@@ -2008,6 +2201,39 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
         custom_extra_args: Option<&str>,
         custom_cookies: Option<&str>,
     ) -> Result<(String, Vec<FlatPlaylistItem>), String> {
+        let key = shareable(
+            custom_extractor_args,
+            custom_extra_args,
+            custom_cookies,
+            None,
+        )
+        .then(|| (query.trim().to_owned(), limit, source.to_owned()));
+        self.searches
+            .run(
+                key,
+                self.budget,
+                &self.metrics,
+                self.search_inner(
+                    query,
+                    limit,
+                    source,
+                    custom_extractor_args,
+                    custom_extra_args,
+                    custom_cookies,
+                ),
+            )
+            .await
+    }
+
+    async fn search_inner(
+        &self,
+        query: &str,
+        limit: usize,
+        source: &str,
+        custom_extractor_args: Option<&str>,
+        custom_extra_args: Option<&str>,
+        custom_cookies: Option<&str>,
+    ) -> Result<(String, Vec<FlatPlaylistItem>), String> {
         let query_trimmed = query.trim();
         let clean_query = query_trimmed
             .strip_prefix("ytsearch:")
@@ -2020,13 +2246,22 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
             "soundcloud" => {
                 let sc_query = format!("scsearch{}:{}", capped_limit, clean_query);
                 let flat = self
-                    .run_flat_playlist_cmd(&sc_query, custom_extractor_args, custom_extra_args, None, Some(capped_limit))
+                    .run_flat_playlist_cmd(
+                        &sc_query,
+                        custom_extractor_args,
+                        custom_extra_args,
+                        None,
+                        Some(capped_limit),
+                    )
                     .await?;
                 Ok(("soundcloud".to_string(), flat.entries))
             }
             "youtube" => {
                 // 1. Intento nativo InnerTube (cero uso de CPU, ~30-50ms)
-                if custom_cookies.is_none() && custom_extractor_args.is_none() && custom_extra_args.is_none() {
+                if custom_cookies.is_none()
+                    && custom_extractor_args.is_none()
+                    && custom_extra_args.is_none()
+                {
                     match self.search_innertube(clean_query, capped_limit).await {
                         Ok(entries) if !entries.is_empty() => {
                             info!(query = %clean_query, count = entries.len(), "Búsqueda en YouTube completada vía InnerTube nativo");
@@ -2041,28 +2276,43 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
                 // 2. Fallback a yt-dlp flat-playlist si InnerTube falló o se especificaron parámetros personalizados
                 let yt_query = format!("ytsearch{}:{}", capped_limit, clean_query);
                 let flat = self
-                    .resolve_flat_playlist_with_limit(&yt_query, custom_extractor_args, custom_extra_args, custom_cookies, Some(capped_limit))
+                    .resolve_flat_playlist_with_limit(
+                        &yt_query,
+                        custom_extractor_args,
+                        custom_extra_args,
+                        custom_cookies,
+                        Some(capped_limit),
+                    )
                     .await?;
                 Ok(("youtube".to_string(), flat.entries))
             }
             _ => {
                 // "auto": Intentar InnerTube nativo -> yt-dlp YouTube -> SoundCloud
-                if custom_cookies.is_none() && custom_extractor_args.is_none() && custom_extra_args.is_none() {
-                    if let Ok(entries) = self.search_innertube(clean_query, capped_limit).await {
-                        if !entries.is_empty() {
-                            info!(query = %clean_query, count = entries.len(), "Búsqueda automática resuelta con InnerTube nativo");
-                            return Ok(("youtube".to_string(), entries));
-                        }
-                    }
+                if custom_cookies.is_none()
+                    && custom_extractor_args.is_none()
+                    && custom_extra_args.is_none()
+                    && let Ok(entries) = self.search_innertube(clean_query, capped_limit).await
+                    && !entries.is_empty()
+                {
+                    info!(query = %clean_query, count = entries.len(), "Búsqueda automática resuelta con InnerTube nativo");
+                    return Ok(("youtube".to_string(), entries));
                 }
 
                 // Fallback 1: yt-dlp YouTube
                 let yt_query = format!("ytsearch{}:{}", capped_limit, clean_query);
                 match self
-                    .resolve_flat_playlist_with_limit(&yt_query, custom_extractor_args, custom_extra_args, custom_cookies, Some(capped_limit))
+                    .resolve_flat_playlist_with_limit(
+                        &yt_query,
+                        custom_extractor_args,
+                        custom_extra_args,
+                        custom_cookies,
+                        Some(capped_limit),
+                    )
                     .await
                 {
-                    Ok(flat) if !flat.entries.is_empty() => Ok(("youtube".to_string(), flat.entries)),
+                    Ok(flat) if !flat.entries.is_empty() => {
+                        Ok(("youtube".to_string(), flat.entries))
+                    }
                     Ok(_) | Err(_) => {
                         warn!(
                             query = %clean_query,
@@ -2071,7 +2321,13 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
                         // Fallback 2: SoundCloud
                         let sc_query = format!("scsearch{}:{}", capped_limit, clean_query);
                         let flat = self
-                            .run_flat_playlist_cmd(&sc_query, custom_extractor_args, custom_extra_args, None, Some(capped_limit))
+                            .run_flat_playlist_cmd(
+                                &sc_query,
+                                custom_extractor_args,
+                                custom_extra_args,
+                                None,
+                                Some(capped_limit),
+                            )
                             .await?;
                         Ok(("soundcloud".to_string(), flat.entries))
                     }
@@ -2082,6 +2338,39 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
 
     /// Resuelve de forma ultrarrápida (Fast Start): pista 1 inmediata + lista de pendientes
     pub async fn resolve_playlist_batch(
+        &self,
+        query: &str,
+        custom_extractor_args: Option<&str>,
+        custom_extra_args: Option<&str>,
+        custom_cookies: Option<&str>,
+        custom_format: Option<&str>,
+        limit: Option<usize>,
+    ) -> Result<ResolvedPlaylistBatch, String> {
+        let key = shareable(
+            custom_extractor_args,
+            custom_extra_args,
+            custom_cookies,
+            custom_format,
+        )
+        .then(|| (query.trim().to_owned(), limit));
+        self.batches
+            .run(
+                key,
+                self.budget,
+                &self.metrics,
+                self.resolve_playlist_batch_inner(
+                    query,
+                    custom_extractor_args,
+                    custom_extra_args,
+                    custom_cookies,
+                    custom_format,
+                    limit,
+                ),
+            )
+            .await
+    }
+
+    async fn resolve_playlist_batch_inner(
         &self,
         query: &str,
         custom_extractor_args: Option<&str>,
@@ -2169,7 +2458,13 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
 
         if !is_playlist {
             let first_track = self
-                .resolve_single(query_trimmed, custom_extractor_args, custom_extra_args, custom_cookies, custom_format)
+                .resolve_single(
+                    query_trimmed,
+                    custom_extractor_args,
+                    custom_extra_args,
+                    custom_cookies,
+                    custom_format,
+                )
                 .await?;
             return Ok(ResolvedPlaylistBatch {
                 first_track,
@@ -2182,22 +2477,40 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
 
         // 2. Es un enlace de Mix o Playlist:
         // Si el enlace ya contiene un video ID específico (ej. watch?v=XYZ&list=RDXYZ),
-        // resolvemos la primera canción Y la lista plana EN PARALELO mediante tokio::join!
+        // ambas operaciones comparten el presupuesto de la petición.
         if let Some(first_video_url) = Self::extract_video_url(query_trimmed) {
             info!(v_url = %first_video_url, "Extrayendo primera pista y lista plana de forma secuencial y controlada...");
-            let first_track = self.resolve_single(&first_video_url, custom_extractor_args, custom_extra_args, custom_cookies, custom_format).await?;
-            let flat_playlist = self.resolve_flat_playlist_with_limit(query_trimmed, custom_extractor_args, custom_extra_args, custom_cookies, limit).await?;
+            let first_track = self
+                .resolve_single(
+                    &first_video_url,
+                    custom_extractor_args,
+                    custom_extra_args,
+                    custom_cookies,
+                    custom_format,
+                )
+                .await?;
+            let flat_playlist = self
+                .resolve_flat_playlist_with_limit(
+                    query_trimmed,
+                    custom_extractor_args,
+                    custom_extra_args,
+                    custom_cookies,
+                    limit,
+                )
+                .await?;
 
             let mut remaining = flat_playlist.entries;
             // Remover la primera canción de los pendientes para no duplicar
-            remaining.retain(|e| e.url != first_track.source_url && !first_track.source_url.contains(&e.url));
+            remaining.retain(|e| {
+                e.url != first_track.source_url && !first_track.source_url.contains(&e.url)
+            });
 
             let total_count = remaining.len() + 1;
             info!(
                 first = %first_track.title,
                 playlist = %flat_playlist.title,
                 total = total_count,
-                "Extracción paralela completada en tiempo récord"
+                "Extracción de playlist completada"
             );
 
             return Ok(ResolvedPlaylistBatch {
@@ -2212,7 +2525,13 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
         // 3. Playlist pura sin video específico (ej. playlist?list=PL...)
         info!(query = %query_trimmed, "Extrayendo flat-playlist de lista pura...");
         let mut flat_playlist = self
-            .resolve_flat_playlist_with_limit(query_trimmed, custom_extractor_args, custom_extra_args, custom_cookies, limit)
+            .resolve_flat_playlist_with_limit(
+                query_trimmed,
+                custom_extractor_args,
+                custom_extra_args,
+                custom_cookies,
+                limit,
+            )
             .await?;
 
         if flat_playlist.entries.is_empty() {
@@ -2221,7 +2540,13 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
 
         let first_entry = flat_playlist.entries.remove(0);
         let first_track = self
-            .resolve_single(&first_entry.url, custom_extractor_args, custom_extra_args, custom_cookies, custom_format)
+            .resolve_single(
+                &first_entry.url,
+                custom_extractor_args,
+                custom_extra_args,
+                custom_cookies,
+                custom_format,
+            )
             .await?;
 
         let total_count = flat_playlist.entries.len() + 1;
@@ -2243,8 +2568,14 @@ pub const CONVX_FALLBACK_CLIENTS: &str = "android_vr,ios,tv_simply,web_music,and
         custom_cookies: Option<&str>,
         custom_format: Option<&str>,
     ) -> Result<TrackMetadata, String> {
-        self.resolve_single(query, custom_extractor_args, custom_extra_args, custom_cookies, custom_format)
-            .await
+        self.resolve_single(
+            query,
+            custom_extractor_args,
+            custom_extra_args,
+            custom_cookies,
+            custom_format,
+        )
+        .await
     }
 }
 
@@ -2269,7 +2600,10 @@ mod tests {
         let fresh_meta = TrackMetadata {
             title: "Test".to_string(),
             source_url: "https://youtube.com/watch?v=123".to_string(),
-            stream_url: format!("https://rr1.googlevideo.com/videoplayback?expire={}&id=123", now_ts + 21600),
+            stream_url: format!(
+                "https://rr1.googlevideo.com/videoplayback?expire={}&id=123",
+                now_ts + 21600
+            ),
             duration_secs: Some(180),
             author: None,
             thumbnail: None,
@@ -2286,7 +2620,10 @@ mod tests {
         let expired_meta = TrackMetadata {
             title: "Test Expired".to_string(),
             source_url: "https://youtube.com/watch?v=123".to_string(),
-            stream_url: format!("https://rr1.googlevideo.com/videoplayback?expire={}&id=123", now_ts - 100),
+            stream_url: format!(
+                "https://rr1.googlevideo.com/videoplayback?expire={}&id=123",
+                now_ts - 100
+            ),
             duration_secs: Some(180),
             author: None,
             thumbnail: None,
@@ -2303,7 +2640,10 @@ mod tests {
         let expiring_meta = TrackMetadata {
             title: "Test Expiring Soon".to_string(),
             source_url: "https://youtube.com/watch?v=123".to_string(),
-            stream_url: format!("https://rr1.googlevideo.com/videoplayback?expire={}&id=123", now_ts + 300),
+            stream_url: format!(
+                "https://rr1.googlevideo.com/videoplayback?expire={}&id=123",
+                now_ts + 300
+            ),
             duration_secs: Some(180),
             author: None,
             thumbnail: None,
@@ -2348,13 +2688,46 @@ mod tests {
     #[test]
     fn test_extract_clen_from_url() {
         let url_plain = "https://rr1---sn-0opoxu-gxml.googlevideo.com/videoplayback?expire=1793253790&clen=66504297&dur=3695.701";
-        assert_eq!(SourceResolver::extract_clen_from_url(url_plain), Some(66504297));
+        assert_eq!(
+            SourceResolver::extract_clen_from_url(url_plain),
+            Some(66504297)
+        );
 
         let url_encoded = "https://rr1---sn.googlevideo.com/videoplayback?expire=1793253790&clen%3D260101051&dur=120";
-        assert_eq!(SourceResolver::extract_clen_from_url(url_encoded), Some(260101051));
+        assert_eq!(
+            SourceResolver::extract_clen_from_url(url_encoded),
+            Some(260101051)
+        );
 
         let url_no_clen = "https://example.com/audio.mp3";
         assert_eq!(SourceResolver::extract_clen_from_url(url_no_clen), None);
+    }
+
+    #[tokio::test]
+    async fn rejected_cached_stream_falls_back_to_direct_source() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/audio.mp3", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let router = axum::Router::new().route(
+                "/audio.mp3",
+                axum::routing::get(|| async { axum::http::StatusCode::FORBIDDEN }),
+            );
+            axum::serve(listener, router).await.unwrap();
+        });
+        let resolver = SourceResolver::new();
+        let mut meta = resolver
+            .resolve_single(&url, None, None, None, None)
+            .await
+            .unwrap();
+        meta.title = "stale".into();
+        resolver.cache.insert(url.clone(), (meta, Instant::now()));
+        let fresh = resolver
+            .resolve_single(&url, None, None, None, None)
+            .await
+            .unwrap();
+        assert_eq!(fresh.title, "Direct Stream");
+        assert!(!resolver.cache.contains_key(&url));
+        server.abort();
     }
 
     #[test]
@@ -2378,12 +2751,15 @@ mod tests {
             suggested_preset: None,
         };
 
-        resolver.cache.insert("https://youtube.com/watch?v=cached123".to_string(), (test_meta.clone(), Instant::now()));
-        resolver.persist_cache_to_disk(&cache_file);
+        resolver.cache.insert(
+            "https://youtube.com/watch?v=cached123".to_string(),
+            (test_meta.clone(), Instant::now()),
+        );
+        resolver.persist_cache_to_disk(&cache_file).unwrap();
 
         assert!(cache_file.exists());
 
-        let loaded = SourceResolver::load_cache_from_disk(&cache_file);
+        let loaded = SourceResolver::load_cache_from_disk(&cache_file, resolver.capacity);
         assert_eq!(loaded.len(), 1);
         let entry = loaded.get("https://youtube.com/watch?v=cached123").unwrap();
         assert_eq!(entry.0.title, "Test Cached Song");
@@ -2401,7 +2777,8 @@ mod tests {
 
         let client = reqwest::Client::new();
         // URLs no HTTP (como archivos locales o streams virtuales) deben ser aprobadas directamente
-        let is_valid = SourceResolver::validate_stream_url(&client, "file:///tmp/audio.opus", &[]).await;
+        let is_valid =
+            SourceResolver::validate_stream_url(&client, "file:///tmp/audio.opus", &[]).await;
         assert!(is_valid);
     }
 }

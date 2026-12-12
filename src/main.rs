@@ -2,13 +2,15 @@ mod dsp;
 mod handlers;
 mod icy;
 mod models;
+mod musica;
+mod persistence;
 mod rate_limiter;
 mod sources;
 mod state;
 
 use axum::{
-    routing::{get, post},
     Router,
+    routing::{get, post},
 };
 use state::AppState;
 use std::net::SocketAddr;
@@ -19,6 +21,9 @@ use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("musica")) {
+        return musica::run();
+    }
     // Sintonización de CPU para entornos VPS con 2 vCPUs:
     // Limitar worker_threads a 2 y max_blocking_threads a 4 para prevenir contención de cores
     let worker_threads = std::env::var("TOKIO_WORKER_THREADS")
@@ -44,7 +49,8 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
         .with(tracing_subscriber::fmt::layer())
         .init();
 
-    println!(r#"
+    println!(
+        r#"
  ▄▄▄      ▒██   ██▒    ███▄ ▄███▓ █    ██   ██████  ██▓ ▄████▄  
 ▒████▄    ▒▒ █ █ ▒░   ▓██▒▀█▀ ██▒ ██  ▓██▒▒██    ▒ ▓██▒▒██▀ ▀█  
 ▒██  ▀█▄  ░░  █   ░   ▓██    ▓██░▓██  ▒██░░ ▓██▄   ▒██▒▒▓█    ▄ 
@@ -55,7 +61,8 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
   ░   ▒    ░    ░     ░      ░    ░░░ ░ ░ ░  ░  ░   ▒ ░░        
       ░  ░ ░    ░            ░      ░           ░   ░  ░ ░      
                                                        ░        
-"#);
+"#
+    );
 
     info!("Iniciando axAudio Native Audio Engine (Reemplazo nativo de Lavalink)...");
 
@@ -63,7 +70,9 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
 
     if let Some(ref pw) = state.auth_token {
         if pw.as_str() == "youshallnotpass" {
-            warn!("axAudio ejecutándose con la contraseña POR DEFECTO 'youshallnotpass'. ¡Configure la variable AXAUDIO_PASSWORD para producción!");
+            warn!(
+                "axAudio ejecutándose con la contraseña POR DEFECTO 'youshallnotpass'. ¡Configure la variable AXAUDIO_PASSWORD para producción!"
+            );
         } else {
             info!("Autenticación de axAudio activada mediante AXAUDIO_PASSWORD");
         }
@@ -107,9 +116,18 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/v1/player/dsp", post(handlers::player_dsp))
         .route("/v1/player/dsp/reverb", post(handlers::player_dsp_reverb))
         .route("/v1/player/dsp/spatial", post(handlers::player_dsp_spatial))
-        .route("/v1/player/dsp/timescale", post(handlers::player_dsp_timescale))
-        .route("/v1/player/dsp/loudness", post(handlers::player_dsp_loudness))
-        .route("/v1/player/dsp/modulation", post(handlers::player_dsp_modulation))
+        .route(
+            "/v1/player/dsp/timescale",
+            post(handlers::player_dsp_timescale),
+        )
+        .route(
+            "/v1/player/dsp/loudness",
+            post(handlers::player_dsp_loudness),
+        )
+        .route(
+            "/v1/player/dsp/modulation",
+            post(handlers::player_dsp_modulation),
+        )
         .route("/v1/player/dsp/reset", post(handlers::player_dsp_reset))
         .route("/v1/presets", post(handlers::preset_save))
         .route("/v1/presets/list", get(handlers::preset_list))
@@ -126,7 +144,7 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/health", get(handlers::health))
         .route("/metrics", get(handlers::get_metrics))
         .merge(protected_routes)
-        .with_state(state);
+        .with_state(state.clone());
 
     let port: u16 = std::env::var("PORT")
         .ok()
@@ -137,9 +155,14 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
     info!("Servidor axAudio escuchando en http://{}", addr);
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    axum::serve(listener, app)
+    let (stop, shutdown) = tokio::sync::oneshot::channel();
+    let writer = tokio::spawn(persistence::run(state, Default::default(), shutdown));
+    let result = axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
-        .await?;
+        .await;
+    let _ = stop.send(());
+    writer.await??;
+    result?;
 
     Ok(())
 }
@@ -151,7 +174,9 @@ async fn shutdown_signal() {
 
     #[cfg(unix)]
     let terminate = async {
-        if let Ok(mut stream) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+        if let Ok(mut stream) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
             stream.recv().await;
         } else {
             std::future::pending::<()>().await;

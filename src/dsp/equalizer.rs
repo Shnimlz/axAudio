@@ -20,8 +20,8 @@ pub const EQ_FREQUENCIES: [f32; 15] = [
 /// 20 Bandas críticas psicoacústicas de Dolby Audio Processing (DAP) / DAX v3
 /// Extraídas del perfil de audio Motorola (dax-default.xml / libswdap.so)
 pub const DOLBY_DAX_FREQUENCIES: [f32; 20] = [
-    47.0, 141.0, 234.0, 328.0, 469.0, 656.0, 844.0, 1031.0, 1313.0, 1688.0, 2250.0, 3000.0,
-    3750.0, 4688.0, 5813.0, 7125.0, 9000.0, 11250.0, 13875.0, 19688.0,
+    47.0, 141.0, 234.0, 328.0, 469.0, 656.0, 844.0, 1031.0, 1313.0, 1688.0, 2250.0, 3000.0, 3750.0,
+    4688.0, 5813.0, 7125.0, 9000.0, 11250.0, 13875.0, 19688.0,
 ];
 
 /// 31 Bandas estándar ISO de 1/3 de octava para ecualizadores gráficos de estudio
@@ -49,18 +49,14 @@ pub fn get_band_q(band: usize) -> f32 {
 /// Canal destino para filtros paramétricos y Mid/Side
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum EqChannel {
+    #[default]
     Stereo, // Ambos canales L/R idénticamente
-    Mid,    // Canal central / mono (M = (L+R)/sqrt(2)): diálogos, voces principales, bombos centrados
-    Side,   // Canal lateral / estéreo (S = (L-R)/sqrt(2)): reverberación, amplitud, aire 3D
-    Left,   // Canal izquierdo exclusivamente
-    Right,  // Canal derecho exclusivamente
-}
-
-impl Default for EqChannel {
-    fn default() -> Self {
-        Self::Stereo
-    }
+    Mid, // Canal central / mono (M = (L+R)/sqrt(2)): diálogos, voces principales, bombos centrados
+    Side, // Canal lateral / estéreo (S = (L-R)/sqrt(2)): reverberación, amplitud, aire 3D
+    Left, // Canal izquierdo exclusivamente
+    Right, // Canal derecho exclusivamente
 }
 
 /// Configuración de una banda estándar de 15 bandas
@@ -68,9 +64,9 @@ impl Default for EqChannel {
 pub struct BandSetting {
     pub band: usize,
     #[serde(default)]
-    pub gain: Option<f32>,     // Lineal Lavalink (-0.25 a +1.0)
+    pub gain: Option<f32>, // Lineal Lavalink (-0.25 a +1.0)
     #[serde(default)]
-    pub gain_db: Option<f32>,  // Decibelios directos (-15.0 a +15.0)
+    pub gain_db: Option<f32>, // Decibelios directos (-15.0 a +15.0)
     #[serde(default)]
     pub filter_type: Option<String>, // "peaking" (default), "low_shelf", "high_shelf", "low_pass", "high_pass", "notch", "band_pass"
 }
@@ -111,11 +107,21 @@ pub struct DynamicFilter {
 }
 
 impl DynamicFilter {
-    pub fn new(channel: EqChannel, filter_type: FilterType, freq: f32, gain_db: f32, q: f32, sample_rate: f32) -> Self {
+    pub fn new(
+        channel: EqChannel,
+        filter_type: FilterType,
+        freq: f32,
+        gain_db: f32,
+        q: f32,
+        sample_rate: f32,
+    ) -> Self {
         let coeffs = BiquadCoefficients::compute(filter_type, freq, gain_db, sample_rate);
         let active = matches!(
             filter_type,
-            FilterType::LowPass | FilterType::HighPass | FilterType::Notch { .. } | FilterType::BandPass { .. }
+            FilterType::LowPass
+                | FilterType::HighPass
+                | FilterType::Notch { .. }
+                | FilterType::BandPass { .. }
         ) || gain_db.abs() > 0.01;
         Self {
             filter_type,
@@ -131,7 +137,8 @@ impl DynamicFilter {
     }
 
     pub fn update_sample_rate(&mut self, sample_rate: f32) {
-        self.coeffs = BiquadCoefficients::compute(self.filter_type, self.freq, self.gain_db, sample_rate);
+        self.coeffs =
+            BiquadCoefficients::compute(self.filter_type, self.freq, self.gain_db, sample_rate);
     }
 
     pub fn reset(&mut self) {
@@ -175,7 +182,9 @@ impl Equalizer {
         let mut filters = Vec::with_capacity(15);
         let mut filter_types = [FilterType::Peaking { q: 1.0 }; 15];
         for (band, &freq) in EQ_FREQUENCIES.iter().enumerate() {
-            let ft = FilterType::Peaking { q: get_band_q(band) };
+            let ft = FilterType::Peaking {
+                q: get_band_q(band),
+            };
             filter_types[band] = ft;
             filters.push(StereoBiquad::new(ft, freq, 0.0, sample_rate));
         }
@@ -386,16 +395,24 @@ impl Equalizer {
     }
 
     pub fn check_active(&mut self) {
-        let std_active = self.gains_db.iter().enumerate().any(|(i, g)| match self.filter_types[i] {
-            FilterType::LowPass | FilterType::HighPass | FilterType::Notch { .. } | FilterType::BandPass { .. } => true,
-            _ => g.abs() > 0.05,
-        });
+        let std_active =
+            self.gains_db
+                .iter()
+                .enumerate()
+                .any(|(i, g)| match self.filter_types[i] {
+                    FilterType::LowPass
+                    | FilterType::HighPass
+                    | FilterType::Notch { .. }
+                    | FilterType::BandPass { .. } => true,
+                    _ => g.abs() > 0.05,
+                });
 
         let param_active = self.parametric_filters.iter().any(|f| f.active);
 
-        self.has_mid_side = self.parametric_filters.iter().any(|f| {
-            f.active && (f.channel == EqChannel::Mid || f.channel == EqChannel::Side)
-        });
+        self.has_mid_side = self
+            .parametric_filters
+            .iter()
+            .any(|f| f.active && (f.channel == EqChannel::Mid || f.channel == EqChannel::Side));
 
         self.is_active = std_active || param_active;
     }
@@ -445,7 +462,7 @@ impl Equalizer {
 
         // 3. Matriz Mid/Side (M/S): procesamiento ortogonal transparente de fase
         if self.has_mid_side {
-            const INV_SQRT2: f32 = 0.70710678;
+            const INV_SQRT2: f32 = std::f32::consts::FRAC_1_SQRT_2;
 
             // Codificación L/R -> M/S
             for i in 0..len {
@@ -497,7 +514,12 @@ impl Equalizer {
         }
 
         for f in self.parametric_filters.iter_mut() {
-            if f.active && matches!(f.channel, EqChannel::Stereo | EqChannel::Mid | EqChannel::Left) {
+            if f.active
+                && matches!(
+                    f.channel,
+                    EqChannel::Stereo | EqChannel::Mid | EqChannel::Left
+                )
+            {
                 for sample in mono.iter_mut() {
                     *sample = f.state_l.process_sample(&f.coeffs, *sample);
                 }
@@ -526,15 +548,13 @@ mod tests {
     #[test]
     fn test_parametric_bands() {
         let mut eq = Equalizer::new(48000.0);
-        eq.set_parametric_bands(&[
-            ParametricBand {
-                freq: 1000.0,
-                gain_db: 4.0,
-                q: 1.5,
-                filter_type: "peaking".to_string(),
-                channel: EqChannel::Stereo,
-            },
-        ]);
+        eq.set_parametric_bands(&[ParametricBand {
+            freq: 1000.0,
+            gain_db: 4.0,
+            q: 1.5,
+            filter_type: "peaking".to_string(),
+            channel: EqChannel::Stereo,
+        }]);
 
         assert!(eq.is_active);
         assert!(!eq.has_mid_side);

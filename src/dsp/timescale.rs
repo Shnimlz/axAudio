@@ -13,7 +13,7 @@ pub struct TimescaleSettings {
     #[serde(default = "default_factor")]
     pub pitch: f32, // Multiplicador de tono (pitch-shift, tempo neutro): 0.25 a 4.0
     #[serde(default = "default_factor")]
-    pub rate: f32,  // Remuestreo conjunto (velocidad + tono simultáneos): 0.25 a 4.0
+    pub rate: f32, // Remuestreo conjunto (velocidad + tono simultáneos): 0.25 a 4.0
 }
 
 fn default_factor() -> f32 {
@@ -301,6 +301,11 @@ impl TimescaleProcessor {
     }
 
     pub fn set_settings(&mut self, settings: TimescaleSettings) {
+        if self.settings.total_speed() != settings.total_speed()
+            || self.settings.total_pitch() != settings.total_pitch()
+        {
+            self.reset();
+        }
         self.settings = settings;
     }
 
@@ -350,11 +355,56 @@ impl TimescaleProcessor {
         let time_stretch = speed / pitch;
         self.temp_l.clear();
         self.temp_r.clear();
-        self.wsola
-            .process(left_in, right_in, time_stretch, &mut self.temp_l, &mut self.temp_r);
+        self.wsola.process(
+            left_in,
+            right_in,
+            time_stretch,
+            &mut self.temp_l,
+            &mut self.temp_r,
+        );
 
         // Paso 2: Remuestreador Hermite traslada el tono por el factor `pitch`
-        self.resampler
-            .process(&self.temp_l, &self.temp_r, pitch as f64, left_out, right_out);
+        self.resampler.process(
+            &self.temp_l,
+            &self.temp_r,
+            pitch as f64,
+            left_out,
+            right_out,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn independent_tempo_and_pitch_on_stereo_tone() {
+        for (speed, pitch) in [(1.25, 1.0), (1.0, 1.5), (0.75, 0.75)] {
+            let mut processor = TimescaleProcessor::new();
+            processor.set_settings(TimescaleSettings {
+                speed,
+                pitch,
+                rate: 1.0,
+            });
+            let tone: [f32; 960] =
+                std::array::from_fn(|i| (std::f32::consts::TAU * i as f32 / 48.0).sin());
+            let (mut left, mut right) = (vec![], vec![]);
+            for _ in 0..100 {
+                processor.process(&tone, &tone, &mut left, &mut right);
+            }
+            assert_eq!(left, right);
+            assert!((left.len() as f32 - 96000.0 / speed).abs() < 1600.0);
+            let stable = &left[2048..];
+            let crossings = stable
+                .windows(2)
+                .filter(|x| x[0] <= 0.0 && x[1] > 0.0)
+                .count();
+            let frequency = crossings as f32 * 48000.0 / stable.len() as f32;
+            assert!(
+                (frequency - 1000.0 * pitch).abs() < 3.0,
+                "{speed} {pitch} {frequency}"
+            );
+        }
     }
 }

@@ -215,4 +215,3 @@ mod tests {
         assert!((r[0] - 0.5).abs() < 1e-6);
     }
 }
-

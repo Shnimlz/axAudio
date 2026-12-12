@@ -17,17 +17,17 @@ pub mod spatial;
 pub mod timescale;
 
 pub use biquad::{FilterType, StereoBiquad};
-pub use decoder::{inject_dsp, DspDecoder};
+pub use decoder::{DspDecoder, inject_dsp};
 pub use equalizer::{
-    BandSetting, DynamicFilter, EqChannel, Equalizer, ParametricBand, DOLBY_DAX_FREQUENCIES,
-    EQ_FREQUENCIES, ISO_31_FREQUENCIES,
+    BandSetting, DOLBY_DAX_FREQUENCIES, DynamicFilter, EQ_FREQUENCIES, EqChannel, Equalizer,
+    ISO_31_FREQUENCIES, ParametricBand,
 };
 pub use loudness::{LoudnessNormalizer, LoudnessSettings};
 pub use modulation::{
     ChorusProcessor, FlangerProcessor, ModulationProcessor, ModulationSettings, PhaserProcessor,
     RotationProcessor, TremoloProcessor, VibratoProcessor,
 };
-pub use presets::{apply_preset, apply_preset_to_params, get_preset, DspPreset};
+pub use presets::{DspPreset, apply_preset, apply_preset_to_params, get_preset};
 pub use reverb::{ReverbProcessor, ReverbSettings};
 pub use spatial::{SpatialProcessor, SpatialSettings};
 pub use timescale::{TimescaleProcessor, TimescaleSettings};
@@ -70,6 +70,12 @@ impl Default for DspParams {
 }
 
 impl DspParams {
+    // La versión pertenece al reproductor, incluso al cargar un preset guardado.
+    pub fn replace_with(&mut self, mut next: Self) {
+        next.version = self.version.wrapping_add(1);
+        *self = next;
+    }
+
     pub fn set_bands(&mut self, bands: &[BandSetting]) {
         for b in bands {
             if b.band < 15 {
@@ -369,14 +375,25 @@ mod integration_tests {
         let mut chain = DspChain::new(48000.0);
         let (mut left, mut right) = sine_wave(440.0, 48000.0, 4800);
 
-        assert!(!chain.is_active(), "Chain should be inactive with default params");
+        assert!(
+            !chain.is_active(),
+            "Chain should be inactive with default params"
+        );
         chain.process_planar(&mut left, &mut right);
 
         // Verificamos que la señal no cambió (bypass)
         let (orig_l, orig_r) = sine_wave(440.0, 48000.0, 4800);
         for i in 0..left.len() {
-            assert!((left[i] - orig_l[i]).abs() < 1e-6, "Left sample {} drifted", i);
-            assert!((right[i] - orig_r[i]).abs() < 1e-6, "Right sample {} drifted", i);
+            assert!(
+                (left[i] - orig_l[i]).abs() < 1e-6,
+                "Left sample {} drifted",
+                i
+            );
+            assert!(
+                (right[i] - orig_r[i]).abs() < 1e-6,
+                "Right sample {} drifted",
+                i
+            );
         }
     }
 
@@ -385,7 +402,9 @@ mod integration_tests {
         // EQ activo debe alterar la señal
         let mut chain = DspChain::new(48000.0);
         let params = DspParams {
-            gains_db: [6.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            gains_db: [
+                6.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            ],
             ..Default::default()
         };
         chain.rebuild(&params, 48000.0);
@@ -412,7 +431,10 @@ mod integration_tests {
             ..Default::default()
         };
         chain.rebuild(&params, 48000.0);
-        assert!(chain.is_active(), "Chain should be active with low_pass filter");
+        assert!(
+            chain.is_active(),
+            "Chain should be active with low_pass filter"
+        );
 
         // Señal de alta frecuencia: 8000 Hz (debe ser muy atenuada por low pass a 1000 Hz)
         let (mut high_left, mut high_right) = sine_wave(8000.0, 48000.0, 4800);
@@ -421,7 +443,10 @@ mod integration_tests {
         let high_filtered_rms = rms(&high_left);
 
         // La señal de 8000 Hz debe haber caído drásticamente (>12 dB de atenuación)
-        assert!(high_filtered_rms < high_orig_rms * 0.25, "8000 Hz signal was not adequately filtered by 1000 Hz LowPass");
+        assert!(
+            high_filtered_rms < high_orig_rms * 0.25,
+            "8000 Hz signal was not adequately filtered by 1000 Hz LowPass"
+        );
     }
 
     #[test]
@@ -456,7 +481,12 @@ mod integration_tests {
 
         let low_ratio = sub_filtered_rms / sub_orig_rms;
         let high_ratio = high_filtered_rms / high_orig_rms;
-        assert!(low_ratio > high_ratio * 1.8, "LowShelf at 100 Hz did not relatively boost 60 Hz over 5000 Hz (low_ratio={}, high_ratio={})", low_ratio, high_ratio);
+        assert!(
+            low_ratio > high_ratio * 1.8,
+            "LowShelf at 100 Hz did not relatively boost 60 Hz over 5000 Hz (low_ratio={}, high_ratio={})",
+            low_ratio,
+            high_ratio
+        );
     }
 
     #[test]
@@ -555,7 +585,10 @@ mod integration_tests {
         chain.process_planar(&mut left, &mut right);
 
         // El limiter debe mantener todo dentro de ±1.0
-        assert!(peak(&left) <= 1.0, "Loudness limiter should prevent clipping");
+        assert!(
+            peak(&left) <= 1.0,
+            "Loudness limiter should prevent clipping"
+        );
         assert!(peak(&right) <= 1.0);
     }
 
@@ -564,7 +597,9 @@ mod integration_tests {
         // Pipeline completo: EQ + Spatial + Reverb + Modulation + Loudness
         let mut chain = DspChain::new(48000.0);
         let params = DspParams {
-            gains_db: [3.0, 2.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.5, 1.5, 2.0, 2.0],
+            gains_db: [
+                3.0, 2.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.5, 1.5, 2.0, 2.0,
+            ],
             filter_types: Default::default(),
             parametric_bands: None,
             spatial: SpatialSettings {
@@ -605,8 +640,16 @@ mod integration_tests {
 
         // Verificaciones finales del pipeline completo:
         // 1. No clipping
-        assert!(peak(&left) <= 1.0, "Full pipeline left channel clipped: peak = {}", peak(&left));
-        assert!(peak(&right) <= 1.0, "Full pipeline right channel clipped: peak = {}", peak(&right));
+        assert!(
+            peak(&left) <= 1.0,
+            "Full pipeline left channel clipped: peak = {}",
+            peak(&left)
+        );
+        assert!(
+            peak(&right) <= 1.0,
+            "Full pipeline right channel clipped: peak = {}",
+            peak(&right)
+        );
 
         // 2. Señal no trivial (RMS > 0)
         assert!(rms(&left) > 0.01, "Left channel output is too quiet");
@@ -620,7 +663,11 @@ mod integration_tests {
             diff_sum += (left[i] - right[i]).abs();
         }
         let mean_diff = diff_sum / left.len() as f32;
-        assert!(mean_diff > 0.005, "Channels are too similar (mean_diff={:.6}), spatial effects may not be working", mean_diff);
+        assert!(
+            mean_diff > 0.005,
+            "Channels are too similar (mean_diff={:.6}), spatial effects may not be working",
+            mean_diff
+        );
     }
 
     #[test]
@@ -628,7 +675,11 @@ mod integration_tests {
         // Verificar que un preset se aplica correctamente a través de DspParams
         let mut params = DspParams::default();
         let result = apply_preset_to_params("music", &mut params);
-        assert!(result.is_ok(), "Preset application failed: {:?}", result.err());
+        assert!(
+            result.is_ok(),
+            "Preset application failed: {:?}",
+            result.err()
+        );
 
         // Verificar que el preset activó cambios detectables
         let status = params.get_status();
@@ -660,13 +711,18 @@ mod integration_tests {
         // Verificar que el preamp se calcula correctamente con EQ boost alto
         let mut chain = DspChain::new(48000.0);
         let params = DspParams {
-            gains_db: [12.0, 12.0, 12.0, 12.0, 12.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            gains_db: [
+                12.0, 12.0, 12.0, 12.0, 12.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            ],
             ..Default::default()
         };
         chain.rebuild(&params, 48000.0);
 
         // Con 5 bandas a +12 dB, el preamp debe reducir la señal para evitar clipping
-        assert!(chain.preamp < 1.0, "Preamp should reduce gain with high EQ boost");
+        assert!(
+            chain.preamp < 1.0,
+            "Preamp should reduce gain with high EQ boost"
+        );
         assert!(chain.preamp > 0.0, "Preamp should be positive");
     }
 
@@ -684,6 +740,9 @@ mod integration_tests {
         };
         chain.rebuild(&params, 48000.0);
 
-        assert!(chain.is_active(), "Chain should be active with speed != 1.0");
+        assert!(
+            chain.is_active(),
+            "Chain should be active with speed != 1.0"
+        );
     }
 }

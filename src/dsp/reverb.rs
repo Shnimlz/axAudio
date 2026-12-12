@@ -166,7 +166,8 @@ impl ReverbProcessor {
             pred_ring_l: vec![0.0; PRED_RING],
             pred_ring_r: vec![0.0; PRED_RING],
             pred_write: 0,
-            pred_length: (PRE_DELAY_MS as f32 / 1000.0 * sample_rate).clamp(2.0, PRED_RING as f32 * 0.5),
+            pred_length: (PRE_DELAY_MS as f32 / 1000.0 * sample_rate)
+                .clamp(2.0, PRED_RING as f32 * 0.5),
             lfp: std::array::from_fn(|_| OnePole::new(5000.0, sample_rate)),
             hlp_in_l: OnePole::new(120.0, sample_rate),
             hlp_in_r: OnePole::new(120.0, sample_rate),
@@ -185,7 +186,8 @@ impl ReverbProcessor {
         // FDN en cascada serie con bucle: la señal recorre los 8 nodos (retardo total
         // D) y vuelve al inicio atenuada g^8. La pérdida por recorrido es 20·log10(g^8)
         // dB cada D segundos → g^8 = 10^(-60/(20·RT60·(D/fs))).
-        let total_delay_samples: f32 = FDN_DELAYS_MS.iter().sum::<u32>() as f32 / 1000.0 * self.sample_rate;
+        let total_delay_samples: f32 =
+            FDN_DELAYS_MS.iter().sum::<u32>() as f32 / 1000.0 * self.sample_rate;
         let loops_per_rt60 = rt60 * self.sample_rate / total_delay_samples;
         let g8 = 10.0f32.powf(-60.0 / (20.0 * loops_per_rt60));
         self.gain = g8.powf(1.0 / 8.0).clamp(0.1, 0.98);
@@ -210,7 +212,8 @@ impl ReverbProcessor {
 
     pub fn update_sample_rate(&mut self, sample_rate: f32) {
         self.sample_rate = sample_rate;
-        self.pred_length = (PRE_DELAY_MS as f32 / 1000.0 * sample_rate).clamp(2.0, PRED_RING as f32 * 0.5);
+        self.pred_length =
+            (PRE_DELAY_MS as f32 / 1000.0 * sample_rate).clamp(2.0, PRED_RING as f32 * 0.5);
         // Longitudes y FLP se re-derivan en el próximo set_settings (ya ocurre en rebuild)
     }
 
@@ -331,14 +334,15 @@ mod tests {
         assert!(proc.is_active());
         // Señal de prueba: ruido pseudo-aleatorio de 1 segundo
         let n = 48000;
-        let mut l = (0..n).map(|i| {
-            let x = ((i as f64 * 12743.0).sin() as f32) * 0.5;
-            x
-        }).collect::<Vec<f32>>();
+        let mut l = (0..n)
+            .map(|i| ((i as f64 * 12743.0).sin() as f32) * 0.5)
+            .collect::<Vec<f32>>();
         let mut r = l.clone();
-        let rms_in = (l.iter().map(|s| *s as f64 * *s as f64).sum::<f64>() / n as f64).sqrt() as f32;
+        let rms_in =
+            (l.iter().map(|s| *s as f64 * *s as f64).sum::<f64>() / n as f64).sqrt() as f32;
         proc.process_planar(&mut l, &mut r);
-        let rms_out = (l.iter().map(|s| *s as f64 * *s as f64).sum::<f64>() / n as f64).sqrt() as f32;
+        let rms_out =
+            (l.iter().map(|s| *s as f64 * *s as f64).sum::<f64>() / n as f64).sqrt() as f32;
         // La reverb debe aumentar la RMS (añade energía húmeda)
         assert!(
             rms_out > rms_in,
@@ -360,13 +364,15 @@ mod tests {
             });
             let n = 48000 * 5; // 5 segundos
             // Burst de 2 segundos de ruido blanco, luego silencio
-            let mut l = (0..n).map(|i| {
-                if i < 48000 * 2 {
-                    ((i as f64 * 12743.0).sin() as f32) * 0.5
-                } else {
-                    0.0
-                }
-            }).collect::<Vec<f32>>();
+            let mut l = (0..n)
+                .map(|i| {
+                    if i < 48000 * 2 {
+                        ((i as f64 * 12743.0).sin() as f32) * 0.5
+                    } else {
+                        0.0
+                    }
+                })
+                .collect::<Vec<f32>>();
             let mut r = l.clone();
             proc.process_planar(&mut l, &mut r);
             // Medir la cola en el segundo 4-5 (después del burst de 2s)
