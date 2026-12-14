@@ -1139,3 +1139,16 @@ Using YouTube cookies and automated extraction may violate YouTube's Terms of Se
 ## 📜 License
 
 Released under the [MIT License](LICENSE).
+
+### Reproducción web privada
+
+La interfaz de lectura `GET /v1/web/{operation}?q=...` funciona al margen de los reproductores de voz. Amayo llama desde el backend con su contraseña configurada en `AXAUDIO_PASSWORD`. Las peticiones del navegador usan una clave independiente y aleatoria en `AXAUDIO_WEB_KEY` mediante el encabezado Authorization Bearer. Configura `AXAUDIO_WEB_ORIGIN` con el origen exacto de la web, por defecto `https://amayo.me`. Si expones una instancia personal, publica únicamente `/v1/web/` por HTTPS, con GET y OPTIONS. No compartas la contraseña de control.
+
+| Operación | Entrada q | Salida |
+|---|---|---|
+| status | vacía | Versión 1 |
+| search | Texto de 2 a 120 caracteres | Hasta ocho resultados de InnerTube con respaldo de yt-dlp en modo plano |
+| related | ID de vídeo | Hasta diez recomendaciones de InnerTube |
+| stream | ID de vídeo | Audio del CDN, con soporte de Range |
+
+Hay dos permisos concurrentes para las resoluciones y doce para las transmisiones. El límite de resolución por minuto es compartido para la interfaz web. El audio debe ser compatible con el navegador. No se transcodifica ni se aceptan emisiones en directo.

@@ -7,6 +7,7 @@ mod persistence;
 mod rate_limiter;
 mod sources;
 mod state;
+mod web;
 
 use axum::{
     Router,
@@ -144,6 +145,7 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/health", get(handlers::health))
         .route("/metrics", get(handlers::get_metrics))
         .merge(protected_routes)
+        .merge(web::routes())
         .with_state(state.clone());
 
     let port: u16 = std::env::var("PORT")
