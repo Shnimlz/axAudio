@@ -97,26 +97,54 @@ fn video_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
 }
 
+fn youtube_url_video_id(input: &str) -> Option<String> {
+    let url = reqwest::Url::parse(input).ok()?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    let host = url.host_str()?.to_ascii_lowercase();
+    let allowed = matches!(
+        host.as_str(),
+        "youtube.com"
+            | "www.youtube.com"
+            | "m.youtube.com"
+            | "music.youtube.com"
+            | "youtu.be"
+            | "www.youtu.be"
+    );
+    if !allowed {
+        return None;
+    }
+    let id = SourceResolver::extract_video_id(input)?;
+    video_id(&id).then_some(id)
+}
+
 async fn handle(
     State(state): State<AppState>,
     Path(op): Path<String>,
     Query(input): Query<Input>,
     headers: HeaderMap,
 ) -> Result<Response, StatusCode> {
-    let q = input.q.trim();
+    let raw_q = input.q.trim();
     if op == "status" {
         return Ok(Json(serde_json::json!({"version":1})).into_response());
     }
-    if op == "search" {
-        if !(2..=120).contains(&q.chars().count())
-            || q.chars().any(char::is_control)
-            || q.contains("://")
-        {
-            return Err(StatusCode::BAD_REQUEST);
+    let search_q: String;
+    let q = if op == "search" {
+        if raw_q.contains("://") {
+            search_q = youtube_url_video_id(raw_q).ok_or(StatusCode::BAD_REQUEST)?;
+            search_q.as_str()
+        } else {
+            if !(2..=120).contains(&raw_q.chars().count()) || raw_q.chars().any(char::is_control) {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+            raw_q
         }
-    } else if !matches!(op.as_str(), "related" | "stream") || !video_id(q) {
+    } else if !matches!(op.as_str(), "related" | "stream") || !video_id(raw_q) {
         return Err(StatusCode::BAD_REQUEST);
-    }
+    } else {
+        raw_q
+    };
     state
         .rate_limiter
         .check_resolve(0)
@@ -217,4 +245,18 @@ fn only_video_ids() {
     for invalid in ["https://localhost", "../etc/file", "a?b=1234567", "abc"] {
         assert!(!video_id(invalid));
     }
+    assert_eq!(
+        youtube_url_video_id("https://www.youtube.com/watch?v=tm0YOk9ERSk").as_deref(),
+        Some("tm0YOk9ERSk")
+    );
+    assert_eq!(
+        youtube_url_video_id("https://youtu.be/tm0YOk9ERSk?t=30").as_deref(),
+        Some("tm0YOk9ERSk")
+    );
+    assert_eq!(
+        youtube_url_video_id("https://music.youtube.com/watch?v=tm0YOk9ERSk").as_deref(),
+        Some("tm0YOk9ERSk")
+    );
+    assert!(youtube_url_video_id("https://evil.example/watch?v=tm0YOk9ERSk").is_none());
+    assert!(youtube_url_video_id("file:///etc/passwd").is_none());
 }
