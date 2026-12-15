@@ -23,11 +23,8 @@ services:
       - ytdlp-cache:/tmp/yt-dlp-cache
       - axaudio-settings:/app/settings
       - axaudio-presets:/app/presets
-    deploy:
-      resources:
-        limits:
-          cpus: '1.50'
-          memory: 256M
+    mem_limit: 256M
+    cpus: "1.50"
     healthcheck:
       test: ["CMD", "curl", "-f", "http://127.0.0.1:2333/health"]
       interval: 15s
